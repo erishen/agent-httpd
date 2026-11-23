@@ -459,6 +459,34 @@ static void sync_mcps(void) {
     free(json);
 }
 
+/* Best-effort: make sure the runtime skills/ dir (materialized below) is
+ * git-ignored. The router writes skills/router/<name>/SKILL.md at runtime;
+ * that is a cache, not source, so it must not be committed. Appends "skills/"
+ * to .gitignore once if absent; never aborts the sync on failure. */
+static void ensure_gitignore_skills(void) {
+    const char *entry = "skills/";
+    FILE *f = fopen(".gitignore", "r");
+    if (f) {
+        char line[512];
+        int found = 0;
+        while (fgets(line, sizeof line, f)) {
+            size_t L = strlen(line);
+            while (L && (line[L-1] == '\n' || line[L-1] == '\r')) line[--L] = '\0';
+            if (strcmp(line, entry) == 0) { found = 1; break; }
+        }
+        fclose(f);
+        if (found) return;
+    }
+    f = fopen(".gitignore", "a");
+    if (!f) {
+        fprintf(stderr, "[router] cannot append %s to .gitignore: %s\n",
+                entry, strerror(errno));
+        return;
+    }
+    fprintf(f, "\n# agent-httpd runtime skill sync (skills/router/), not source\n%s\n", entry);
+    fclose(f);
+}
+
 /* Sync the skill library into skills/router/<name>/SKILL.md. */
 static void sync_skills(void) {
     int have = 0;
@@ -472,6 +500,10 @@ static void sync_skills(void) {
     skills = parse_skills(json, &n);
     free(json);
     if (!skills) return;
+
+    /* There are skills to materialize: make sure skills/ is git-ignored so the
+     * runtime cache isn't committed (idempotent, best-effort). */
+    ensure_gitignore_skills();
 
     int ok = 0;
     int skipped = 0;
