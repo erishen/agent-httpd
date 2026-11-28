@@ -48,6 +48,16 @@ static int dispatch_peer = -1;/* parent's copy of the worker end, for late forks
 static pid_t *worker_pids = NULL;
 static int nworkers_running = 0;
 
+/* Per-connection retire cap for BASE workers (WORKER_MAX_REQUESTS, PHP-FPM
+ * max_requests analogue). 0 = off. When set, a base worker that has served
+ * this many connections retires so the parent can fork a fresh COW child in
+ * its place; the kernel then reclaims the C heap the retired worker retained
+ * (e.g. the ~1 GB a big SSR page bumps the allocator up to). Recycled
+ * workers start from the parent's small footprint, so idle RAM falls back to
+ * baseline. Default 0 keeps every pre-existing service byte-for-byte the
+ * same; only deployments that set WORKER_MAX_REQUESTS opt in. */
+static int worker_max_requests = 0;
+
 /* --- elastic burst workers ------------------------------------------------
  *
  * A prefork slot is held for as long as a handler runs, and some handlers
@@ -136,6 +146,7 @@ static void worker_loop(int dispatch_sock, int my_token_w, int my_token_r,
     sigaction(SIGTERM, &wsa, NULL);
     sigaction(SIGINT, &wsa, NULL);
 
+    int served = 0; /* connections handled since this worker was forked */
     for (;;) {
         int fd;
         if (!burst) {
@@ -189,6 +200,27 @@ static void worker_loop(int dispatch_sock, int my_token_w, int my_token_r,
         }
         handle_client(fd, paddr, plen); /* closes fd; returns after close */
 
+        if (g_shutdown_requested) _exit(0); /* drained: no further dispatch */
+
+        /* Optional recycling (WORKER_MAX_REQUESTS > 0, base workers only):
+         * after serving N connections this worker has retained its peak C
+         * heap (a big SSR render can push the allocator up to ~1 GB that
+         * glibc/musl never hand back to the OS). Exit WITHOUT returning the
+         * token -- exactly the state an OOM-killed worker leaves the parent
+         * in -- so pool_reap() tops the slot back up with one fresh COW
+         * child plus one token. Both the recycle and crash paths therefore
+         * keep the "tokens == free workers" invariant intact. */
+        if (!burst && worker_max_requests > 0 && ++served >= worker_max_requests) {
+            /* This connection is done: the master bumped workers_busy when it
+             * claimed the token, so drop it here (the normal path's decrement
+             * below is skipped by the _exit). The token is deliberately NOT
+             * returned; pool_reap() re-issues one for the replacement child,
+             * so the "tokens == free workers" invariant holds across recycle. */
+            if (g_metrics) __atomic_fetch_sub(&g_metrics->workers_busy, 1ULL,
+                                              __ATOMIC_RELAXED);
+            _exit(0);
+        }
+
         /* release the slot back to the pool */
         char tok = 1;
         ssize_t w = write(my_token_w, &tok, 1);
@@ -199,8 +231,6 @@ static void worker_loop(int dispatch_sock, int my_token_w, int my_token_r,
          * then see +1 briefly, but never a negative that would wrap. */
         if (g_metrics) __atomic_fetch_sub(&g_metrics->workers_busy, 1ULL,
                                           __ATOMIC_RELAXED);
-
-        if (g_shutdown_requested) _exit(0); /* drained: no further dispatch */
     }
 }
 
@@ -284,6 +314,12 @@ int start_worker_pool(int n, int server_fd) {
         int v = atoi(env_idle);
         if (v > 0) burst_idle_seconds = v;
     }
+    /* Opt-in recycling (PHP-FPM max_requests analogue): base workers that
+     * served WORKER_MAX_REQUESTS connections retire so pool_reap() forks a
+     * fresh COW child; the kernel reclaims the retained C heap (e.g. ~1 GB
+     * after a big SSR render). 0 (default) keeps pre-existing services'
+     * behavior byte-for-byte. */
+    worker_max_requests = env_int("WORKER_MAX_REQUESTS", 0);
     if (burst_max > 0) {
         burst_pids = calloc((size_t)burst_max, sizeof(pid_t));
         if (!burst_pids) burst_max = 0; /* headroom optional: never fail startup */
@@ -382,6 +418,47 @@ int pool_maybe_grow(int queued) {
         __atomic_fetch_add(&g_metrics->workers_total, 1ULL, __ATOMIC_RELAXED);
     }
     return 1;
+}
+
+/* Parent-side maintenance: reaper + reforker for the BASE pool.
+ *
+ * 1. An OOM-killed base worker used to leave its slot empty forever:
+ *    SIGCHLD is SIG_IGN so the kernel reaps it, kill(pid,0) then fails, and
+ *    nothing ever refilled worker_pids[i] - the pool permanently lost a
+ *    worker and the service degraded (RC=0 yet requests 503). This re-forks
+ *    a fresh COW child into the dead slot.
+ * 2. WORKER_MAX_REQUESTS recycling: a retired base worker exits WITHOUT
+ *    returning its token, so the parent must both re-fork AND re-issue one
+ *    token, keeping the "tokens == free workers" invariant intact.
+ *
+ * Call from the event loop once per tick. Bounded work: one kill(pid,0)
+ * probe per base slot. No-op when the pool never started. */
+void pool_reap(void) {
+    if (!worker_pids || !g_server_running ||
+        dispatch_peer < 0 || token_w < 0 || token_r < 0)
+        return;
+
+    for (int i = 0; i < nworkers_running; i++) {
+        pid_t old = worker_pids[i];
+        if (old <= 0 || kill(old, 0) == 0) continue; /* still alive */
+
+        /* Slot lost its worker (OOM-killed or retired by max_requests). The
+         * kernel already reclaimed the old worker's retained C heap, so the
+         * replacement starts from the parent's small footprint. */
+        pid_t pid = fork();
+        if (pid < 0) continue; /* fork failed: leave empty, retry next tick */
+        if (pid == 0) {
+            close(dispatch_fd);
+            worker_loop(dispatch_peer, token_w, token_r, 0); /* never returns */
+        }
+        char tok = 1;
+        if (write(token_w, &tok, 1) != 1) {
+            /* Without the token the new worker would sit unclaimed forever. */
+            kill(pid, SIGTERM);
+            continue;
+        }
+        worker_pids[i] = pid;
+    }
 }
 
 /* Non-blocking slot claim for the event loop: returns 1 with *tok_out set

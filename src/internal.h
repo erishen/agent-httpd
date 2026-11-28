@@ -160,6 +160,11 @@ void pool_shutdown(void);
  * retry its claim immediately. 0 = at the cap, disabled, or fork failed. */
 int pool_maybe_grow(int queued);
 
+/* Reap dead BASE workers and re-fork a fresh COW child into each empty slot
+ * (also tops up the token when a worker retired via WORKER_MAX_REQUESTS).
+ * Call once per event-loop tick. No-op when the pool never started. */
+void pool_reap(void);
+
 /* ---- fastcgi.c (server side; forward_to_fcgi lives in httpd.h) ---- */
 int create_fastcgi_listener(const char *sock_path);
 void fastcgi_handle_connection(int fd);
