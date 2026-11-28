@@ -272,6 +272,16 @@ int start_worker_pool(int n, int server_fd) {
         return -1;
     }
 
+    /* Opt-in recycling (PHP-FPM max_requests analogue): read BEFORE the fork
+     * loop. worker_max_requests is a static global (init 0); the base workers
+     * below inherit the parent's memory at fork(), so the env value must be
+     * set first or they'd all see 0 and never retire. pool_reap() and
+     * pool_maybe_grow() fork later, after the parent has already set it. The
+     * kernel reclaims the retained C heap (e.g. ~1 GB after a big SSR render)
+     * when a recycled worker exits and is replaced by a fresh COW child. 0
+     * (default) keeps pre-existing services' behavior byte-for-byte. */
+    worker_max_requests = env_int("WORKER_MAX_REQUESTS", 0);
+
     int started = 0;
     for (int i = 0; i < n; i++) {
         pid_t pid = fork();
@@ -314,12 +324,6 @@ int start_worker_pool(int n, int server_fd) {
         int v = atoi(env_idle);
         if (v > 0) burst_idle_seconds = v;
     }
-    /* Opt-in recycling (PHP-FPM max_requests analogue): base workers that
-     * served WORKER_MAX_REQUESTS connections retire so pool_reap() forks a
-     * fresh COW child; the kernel reclaims the retained C heap (e.g. ~1 GB
-     * after a big SSR render). 0 (default) keeps pre-existing services'
-     * behavior byte-for-byte. */
-    worker_max_requests = env_int("WORKER_MAX_REQUESTS", 0);
     if (burst_max > 0) {
         burst_pids = calloc((size_t)burst_max, sizeof(pid_t));
         if (!burst_pids) burst_max = 0; /* headroom optional: never fail startup */
