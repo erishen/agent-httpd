@@ -830,6 +830,7 @@ int event_loop(int server_fd4, int server_fd6, int fcgi_fd) {
 
     while (g_server_running) {
         drain_slow_queue();
+        pool_reap();
 
         if (g_reopen_log) {
             if (g_log_fp) fclose(g_log_fp);
