@@ -34,7 +34,9 @@ WS=/workspace
 
 SOULS="$WORKSPACE/work/harness/resolve-skills/souls"
 SKILLS="$WORKSPACE/work/harness/resolve-skills/skills/weekly-investment/scripts"
-ASSET_LENS="$WORKSPACE/invest-kit/apps/asset-lens"
+# 真实宿主路径由本机 shell 的 ASSET_LENS_HOME 覆盖(不入库);提交值只放中性
+# 占位。容器内统一挂到 /workspace/portfolio/apps/asset-lens。
+ASSET_LENS="${ASSET_LENS_HOME:-$WORKSPACE/portfolio/apps/asset-lens}"
 AUTOGEN_PSE="$WORKSPACE/frameworks/autogen-pse"
 STUDIO_SANDBOX="$WORKSPACE/work/harness/resolve-studio/sandbox"
 
@@ -58,15 +60,15 @@ docker rm -f "$NAME" >/dev/null 2>&1 || true
 BIND="${AGENT_HTTPD_BIND:-127.0.0.1}"
 docker run -d --name "$NAME" -p "${BIND}:${PORT}:8080" \
   --env-file "$HERE/.env.local" \
-  -e ASSET_LENS_DIR="$WS/invest-kit/apps/asset-lens" \
+  -e ASSET_LENS_DIR="$WS/portfolio/apps/asset-lens" \
   -e AUTOGEN_PSE_DIR="$WS/frameworks/autogen-pse" \
   -e RESOLVE_STUDIO_DIR="$WS/work/harness/resolve-studio" \
   -e LLM_FORWARD_PORTS="9070 11434" \
   -v "$SOULS":/app/souls:ro \
   -v "$SKILLS":"$WS"/work/harness/resolve-skills/skills/weekly-investment/scripts:ro \
-  -v "$ASSET_LENS":"$WS"/invest-kit/apps/asset-lens \
+  -v "$ASSET_LENS":"$WS"/portfolio/apps/asset-lens \
   -v "$AUTOGEN_PSE":"$WS"/frameworks/autogen-pse \
-  -v "$VOL_VENV_ASSET":"$WS"/invest-kit/apps/asset-lens/.venv \
+  -v "$VOL_VENV_ASSET":"$WS"/portfolio/apps/asset-lens/.venv \
   -v "$VOL_VENV_PSE":"$WS"/frameworks/autogen-pse/.venv \
   -v "$VOL_UV_CACHE":/home/agent/.cache/uv \
   -v "$STUDIO_SANDBOX":"$WS"/work/harness/resolve-studio/sandbox \

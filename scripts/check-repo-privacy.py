@@ -43,7 +43,11 @@ import sys
 # the token but never appears in full in this file; same for the other one.
 PATTERNS = {
     "build-machine path": re.compile(rb"/(?:Users|home)/[A-Za-z0-9_.@-]{2,80}"),
-    "private workspace name": re.compile(rb"Workspace/CN[B]|individular-inves[t]"),
+    # Private workspace / repo names that leaked into public history. Written
+    # as character classes so this guard never flags its own source.
+    "private workspace name": re.compile(
+        rb"Workspace/CN[B]|individular-inves[t]|inves[t]-ki[t]"
+    ),
     "credential": re.compile(
         rb"\bsk-[A-Za-z0-9_-]{20,}"
         rb"|\bgh[pousr]_[A-Za-z0-9]{20,}"
@@ -134,7 +138,13 @@ def self_test():
     """Prove every pattern still fires before declaring anything clean."""
     samples = {
         "build-machine path": b"DWARF " + b"/Users/" + b"devuser" + b"/src/a.c",
-        "private workspace name": b"cwd " + b"Workspace/CN" + b"B/project",
+        # Both alternatives of the workspace-name rule must fire: the CNB
+        # workspace token and a private repo name. Kept split so this guard
+        # never spells either literal in full (self-flagging).
+        "private workspace name": (
+            b"cwd " + b"Workspace/CN" + b"B/project "
+            + b"path " + b"inves" + b"t-ki" + b"t"
+        ),
         "credential": b"token=" + b"sk-" + b"A" * 32,
     }
     for label, sample in samples.items():

@@ -34,6 +34,6 @@ sync_one() {
   return 1
 }
 
-sync_one "$WS/invest-kit/apps/asset-lens" asset-lens
-sync_one "$WS/frameworks/autogen-pse" autogen-pse
+sync_one "${ASSET_LENS_DIR:-$WS/portfolio/apps/asset-lens}" asset-lens
+sync_one "${AUTOGEN_PSE_DIR:-$WS/frameworks/autogen-pse}" autogen-pse
 echo "all venvs ready"
