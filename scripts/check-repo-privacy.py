@@ -47,6 +47,7 @@ PATTERNS = {
     # as character classes so this guard never flags its own source.
     "private workspace name": re.compile(
         rb"Workspace/CN[B]|individular-inves[t]|inves[t]-ki[t]"
+        rb"|stock-analyze[r]|stock-algo-dem[o]|stock-algo-lum[e]|rhy[c]"
     ),
     "credential": re.compile(
         rb"\bsk-[A-Za-z0-9_-]{20,}"
