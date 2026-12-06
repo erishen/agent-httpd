@@ -812,17 +812,19 @@ static void mcp_tool_runner(void *data, const char *args_json,
         sb_str(result, "error: internal mcp tool index out of range");
         return;
     }
-    /* Tool names are "<server>__<tool>"; the filesystem server is "fs". */
-    if (strncmp(g_tools[idx].mcp_name, "fs__", 4) == 0 &&
+    mcp_call(g_tools[idx].mcp_name, args_json, result);
+}
+
+void mcp_call(const char *mcp_name, const char *args_json, sbuf *result) {
+    /* Tool names are "<server>__<tool>"; the filesystem server is "fs".
+     * Put the check here, not only in mcp_tool_runner(): the admin tools API
+     * calls mcp_call() directly and must not bypass the guard. */
+    if (strncmp(mcp_name, "fs__", 4) == 0 &&
         mcp_args_path_sensitive(args_json)) {
         sb_str(result, "error: access denied - MCP filesystem refuses "
                        ".env/.data paths");
         return;
     }
-    mcp_call(g_tools[idx].mcp_name, args_json, result);
-}
-
-void mcp_call(const char *mcp_name, const char *args_json, sbuf *result) {
     const McpToolInfo *t = NULL;
     for (int i = 0; i < g_ntools; i++) {
         if (strcmp(g_tools[i].mcp_name, mcp_name) == 0) t = &g_tools[i];
