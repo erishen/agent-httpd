@@ -15,10 +15,15 @@
 
 typedef struct {
     int fd;
-    int ok;    /* 0 once the client is gone (send failed) */
+    int ok;    /* 0 only when both the client and the resume log are unusable */
     int bytes; /* head + events written (feeds the access log) */
     int cap_on;/* 1 to capture streamed "delta" text into cap */
     sbuf cap;  /* session transcript capture buffer (cap_on gates it) */
+    int log_fd;         /* append-only resume log; -1 disables resume */
+    int seq;            /* last emitted event id (SSE "id:" line) */
+    int client_gone;    /* client write failed; keep generating into log */
+    char stream_id[40]; /* server-minted id; empty = no resume */
+    char log_path[128];
 } ChatOut;
 
 /* SSE response head, written once by llm_handle_chat before any events. */

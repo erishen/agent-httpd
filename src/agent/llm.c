@@ -37,6 +37,9 @@
 #include <ctype.h>
 #include <unistd.h>
 #include <time.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <dirent.h>
 
 #include "internal.h"
 #include "llm.h"
@@ -157,6 +160,19 @@ static int chat_parse_body(const char *body, ChatRequest *cr) {
                 p = jws(p);
                 if (*p == ',') p++;
             }
+        } else if (strcmp(key, "streamId") == 0) {
+            if (!jread_string(&p, cr->stream_id, sizeof cr->stream_id)) return -1;
+            for (const char *q = cr->stream_id; *q; q++) {
+                if (!isalnum((unsigned char)*q) && *q != '-' && *q != '_') return -1;
+            }
+        } else if (strcmp(key, "after") == 0) {
+            int v = 0, n = 0;
+            while (*p >= '0' && *p <= '9') {
+                if (v > 100000000) return -1;
+                v = v * 10 + (*p - '0'); p++; n++;
+            }
+            if (!n) return -1;
+            cr->after = v;
         } else if (strcmp(key, "model") == 0) {
             /* optional per-request model override (capped; validated against
              * LLM_ALLOWED_MODELS at upstream call time in agent_round). */
@@ -387,6 +403,136 @@ static int chat_origin_ok(const HttpRequest *request) {
     return request_is_same_origin(request);
 }
 
+/* ---- resumable SSE: event log + replay ---------------------------------
+ * The browser can lose its socket while the model is still producing. Every
+ * event is appended to /tmp/lume-chat-<id>.sse before it is written to the
+ * client, so a reconnect can replay events after Last-Event-ID. The id is
+ * server-minted (128-bit) and only used as a filename after charset
+ * validation in chat_parse_body(). Logs are best-effort: a failure disables
+ * resume for that stream but never aborts the answer. */
+
+#define CHAT_RESUME_MAX_MS 300000
+#define CHAT_LOG_TTL_S 3600
+
+/* Best-effort sweep of stale replay logs. Active logs are appended on every
+ * event, so their mtime stays fresh; a stream that lives longer than the TTL
+ * is already beyond LUME_STREAM_TIMEOUT and cannot be resumed anyway. */
+static void chat_cleanup_logs(void) {
+    DIR *d = opendir("/tmp");
+    if (!d) return;
+    time_t now = time(NULL);
+    struct dirent *e;
+    char path[160];
+    struct stat st;
+    while ((e = readdir(d)) != NULL) {
+        size_t n = strlen(e->d_name);
+        if (n < 16 || strncmp(e->d_name, "lume-chat-", 10) != 0 ||
+            strcmp(e->d_name + n - 4, ".sse") != 0) continue;
+        snprintf(path, sizeof path, "/tmp/%s", e->d_name);
+        if (stat(path, &st) == 0 && st.st_mtime > 0 &&
+            now - st.st_mtime > CHAT_LOG_TTL_S) unlink(path);
+    }
+    closedir(d);
+}
+
+static void chat_make_stream_id(char out[40]) {
+    unsigned char b[16];
+    int got = 0;
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd >= 0) {
+        ssize_t n = read(fd, b, sizeof b);
+        if (n == (ssize_t)sizeof b) got = 1;
+        close(fd);
+    }
+    if (!got) {
+        unsigned long long t = (unsigned long long)time(NULL);
+        for (int i = 0; i < (int)sizeof b; i++) {
+            b[i] = (unsigned char)((t >> ((i % 8) * 8)) + i * 37 + (unsigned)getpid());
+        }
+    }
+    char hex[33];
+    for (int i = 0; i < 16; i++) snprintf(hex + i * 2, 3, "%02x", b[i]);
+    snprintf(out, 40, "rt-%s", hex);
+}
+
+static int chat_open_log(ChatOut *out, const char *id) {
+    if (!id || !id[0]) return -1;
+    chat_cleanup_logs();
+    snprintf(out->stream_id, sizeof out->stream_id, "%s", id);
+    snprintf(out->log_path, sizeof out->log_path, "/tmp/lume-chat-%s.sse", id);
+    out->log_fd = open(out->log_path,
+                       O_CREAT | O_EXCL | O_WRONLY | O_APPEND
+#ifdef O_NOFOLLOW
+                       | O_NOFOLLOW
+#endif
+                       , 0600);
+    return out->log_fd >= 0 ? 0 : -1;
+}
+
+/* Replay an existing log. `after` is the last id the client already has.
+ * Blocks until done or timeout; the live writer appends while we tail. */
+static void chat_replay(const char *id, int after, int client_fd) {
+    if (!id || !id[0]) return;
+    char path[128];
+    snprintf(path, sizeof path, "/tmp/lume-chat-%s.sse", id);
+    int rfd;
+#ifdef O_NOFOLLOW
+    rfd = open(path, O_RDONLY | O_NOFOLLOW);
+#else
+    rfd = open(path, O_RDONLY);
+#endif
+    FILE *f = rfd >= 0 ? fdopen(rfd, "r") : NULL;
+    if (!f) {
+        if (rfd >= 0) close(rfd);
+        static const char expired[] =
+            "id: 0\ndata: {\"t\":\"error\",\"d\":\"stream expired\"}\n\n"
+            "id: 1\ndata: {\"t\":\"done\"}\n\n";
+        net_write_all(client_fd, expired, sizeof expired - 1);
+        return;
+    }
+    long deadline = (long)time(NULL) * 1000 + CHAT_RESUME_MAX_MS;
+    int cur = -1, include = 0, done = 0;
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n;
+    for (;;) {
+        if ((n = getline(&line, &cap, f)) >= 0) {
+            if (strncmp(line, "id: ", 4) == 0) {
+                cur = atoi(line + 4);
+                include = cur > after;
+            }
+            if (include && net_write_all(client_fd, line, (size_t)n) != 0) {
+                free(line);
+                fclose(f);
+                return;
+            }
+            if (strstr(line, "\"t\":\"done\"")) {
+                /* getline consumed data line but not the blank separator; a
+                 * replay must end on \n\n or EventSource holds the event. */
+                if (include) net_write_all(client_fd, "\n", 1);
+                done = 1;
+                break;
+            }
+            continue;
+        }
+        if (done) break;
+        clearerr(f);
+        if ((long)time(NULL) * 1000 >= deadline) break;
+        struct timespec ts = {0, 100 * 1000 * 1000};
+        nanosleep(&ts, NULL);
+    }
+    free(line);
+    fclose(f);
+    if (!done) {
+        char tail[160];
+        snprintf(tail, sizeof tail,
+                 "id: %d\ndata: {\"t\":\"error\",\"d\":\"resume timeout\"}\n\n"
+                 "id: %d\ndata: {\"t\":\"done\"}\n\n",
+                 cur + 1, cur + 2);
+        net_write_all(client_fd, tail, strlen(tail));
+    }
+}
+
 int llm_handle_chat(const HttpRequest *request, HttpResponse *response,
                     int client_fd) {
     /* M4: reject cross-origin / non-POST before any generation or memory
@@ -403,7 +549,11 @@ int llm_handle_chat(const HttpRequest *request, HttpResponse *response,
         return 0;
     }
 
-    ChatOut out = { client_fd, 1, 0, 0, {0} };
+    ChatOut out;
+    memset(&out, 0, sizeof out);
+    out.fd = client_fd;
+    out.ok = 1;
+    out.log_fd = -1;
     /* HTTP response head (status line + headers). The stdio transport has no
      * HTTP envelope at all — the client reads SSE frames off a pipe — so the
      * head is skipped there; writing it would inject a status line into the
@@ -423,6 +573,23 @@ int llm_handle_chat(const HttpRequest *request, HttpResponse *response,
     } else if (chat_parse_body(request->body, cr) != 0) {
         sse_event(&out, "error", "request body must be JSON: {message, history?}");
     } else {
+        /* Reconnect: replay the logged tail instead of starting a new
+         * generation. This is transport resume only; an upstream model
+         * break is already recorded as an error event and stays final. */
+        if (cr->stream_id[0]) {
+            chat_replay(cr->stream_id, cr->after, client_fd);
+            free(cr);
+            response->status_code = 200;
+            strcpy(response->status_text, "OK");
+            strcpy(response->content_type, "text/event-stream");
+            response->handled = 1;
+            return 0;
+        }
+        char sid[40] = "";
+        chat_make_stream_id(sid);
+        if (chat_open_log(&out, sid) == 0) {
+            sse_event(&out, "meta", sid);
+        }
         trim_whitespace(cr->message);
         if (!cr->message[0]) {
             sse_event(&out, "error", "empty message");
@@ -523,7 +690,11 @@ int llm_handle_chat(const HttpRequest *request, HttpResponse *response,
     }
     free(cr);
 
-    if (out.ok) sse_event(&out, "done", NULL);
+    if (out.ok || out.log_fd >= 0) sse_event(&out, "done", NULL);
+    if (out.log_fd >= 0) {
+        close(out.log_fd);
+        out.log_fd = -1;
+    }
 
     /* handle_client's handled path logs status_code + body_length and
      * closes the connection (SSE is close-delimited). */

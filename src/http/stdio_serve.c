@@ -105,7 +105,11 @@ static int write_result_frame(int fd, int status, const char *body) {
 /* Handle one stdio request line. Returns 0 while the peer is still there,
  * -1 once the pipe is gone (the caller stops the loop). */
 static int handle_stdio_request(int fd, const char *line) {
-    ChatOut out = {fd, 1, 0, 0, {0}};
+    ChatOut out;
+    memset(&out, 0, sizeof out);
+    out.fd = fd;
+    out.ok = 1;
+    out.log_fd = -1;
     int rc = 0;
 
     char method[16] = "GET";

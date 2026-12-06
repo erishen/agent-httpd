@@ -77,6 +77,8 @@ typedef struct {
     int n_tools;                                  /* 0 = expose all registered tools */
     char tools[AGENT_MAX_TOOL_FILTER][AGENT_TOOL_NAME_MAX + 1]; /* optional allow-list */
     char model[AGENT_MODEL_MAX + 1];               /* optional per-request model override */
+    char stream_id[40];                            /* resume id from a reconnect */
+    int after;                                     /* last SSE event id already seen */
     char system[AGENT_SYSTEM_MAX + 1];             /* optional per-request system prompt
                                                       (business task soul injected by the
                                                       sidecar; appended as system_extra so it

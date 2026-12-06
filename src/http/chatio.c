@@ -6,6 +6,7 @@
 #include <string.h>
 #include <errno.h>
 #include <unistd.h>
+#include <stdio.h>
 
 #include "chatio.h"
 #include "minijson.h"
@@ -37,7 +38,11 @@ int net_write_all(int fd, const char *buf, size_t n) {
 
 void sse_event(ChatOut *out, const char *type, const char *data) {
     sbuf b = {0};
-    sb_str(&b, "data: {\"t\":\"");
+    char seqbuf[24];
+    snprintf(seqbuf, sizeof seqbuf, "%d", out->seq);
+    sb_str(&b, "id: ");
+    sb_str(&b, seqbuf);
+    sb_str(&b, "\ndata: {\"t\":\"");
     sb_str(&b, type);
     sb_str(&b, "\"");
     if (data) {
@@ -45,10 +50,27 @@ void sse_event(ChatOut *out, const char *type, const char *data) {
         sb_json_str(&b, data);
     }
     sb_str(&b, "}\n\n");
-    if (!b.oom && out->ok && net_write_all(out->fd, b.p, b.len) == 0) {
-        out->bytes += (int)b.len;
-    } else {
-        out->ok = 0;
+    if (!b.oom) {
+        /* Resume log is authoritative: write every event even after the
+         * browser socket is gone, so a reconnect can replay the missing tail. */
+        if (out->log_fd >= 0) {
+            if (net_write_all(out->log_fd, b.p, b.len) != 0) {
+                close(out->log_fd);
+                out->log_fd = -1;
+                if (out->client_gone) out->ok = 0;
+            }
+        }
+        if (out->ok && !out->client_gone) {
+            if (net_write_all(out->fd, b.p, b.len) == 0) {
+                out->bytes += (int)b.len;
+            } else {
+                out->client_gone = 1;
+            }
+        }
+        /* No log means the event is unrecoverable: stop the agent instead of
+         * generating into a void (the old code kept ok=1 here). */
+        if (out->client_gone && out->log_fd < 0) out->ok = 0;
+        out->seq++;
     }
     /* session capture: mirror content deltas into the transcript buffer */
     if (!b.oom && data && strcmp(type, "delta") == 0 && out->cap_on) {
@@ -59,9 +81,10 @@ void sse_event(ChatOut *out, const char *type, const char *data) {
 
 void sse_heartbeat(ChatOut *out) {
     static const char beat[] = ":\n\n";
-    if (out->ok && net_write_all(out->fd, beat, sizeof beat - 1) == 0) {
+    if (!out->ok || out->client_gone) return;
+    if (net_write_all(out->fd, beat, sizeof beat - 1) == 0) {
         out->bytes += (int)(sizeof beat - 1);
     } else {
-        out->ok = 0;
+        out->client_gone = 1;
     }
 }
