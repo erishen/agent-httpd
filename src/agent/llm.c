@@ -173,6 +173,17 @@ static int chat_parse_body(const char *body, ChatRequest *cr) {
             }
             if (!n) return -1;
             cr->after = v;
+        } else if (strcmp(key, "cancel") == 0) {
+            /* Explicit stop: {"streamId":"<id>","cancel":true}. No model call,
+             * no SSE; the gateway marks the stream so the live writer aborts. */
+            if (strncmp(p, "true", 4) == 0) {
+                cr->cancel = 1;
+                p += 4;
+            } else if (strncmp(p, "false", 5) == 0) {
+                p += 5;
+            } else {
+                return -1;
+            }
         } else if (strcmp(key, "model") == 0) {
             /* optional per-request model override (capped; validated against
              * LLM_ALLOWED_MODELS at upstream call time in agent_round). */
@@ -426,8 +437,10 @@ static void chat_cleanup_logs(void) {
     struct stat st;
     while ((e = readdir(d)) != NULL) {
         size_t n = strlen(e->d_name);
-        if (n < 16 || strncmp(e->d_name, "lume-chat-", 10) != 0 ||
-            strcmp(e->d_name + n - 4, ".sse") != 0) continue;
+        if (n < 16 || strncmp(e->d_name, "lume-chat-", 10) != 0) continue;
+        int is_sse = (strcmp(e->d_name + n - 4, ".sse") == 0);
+        int is_cancel = (n >= 18 && strcmp(e->d_name + n - 7, ".cancel") == 0);
+        if (!is_sse && !is_cancel) continue;
         snprintf(path, sizeof path, "/tmp/%s", e->d_name);
         if (stat(path, &st) == 0 && st.st_mtime > 0 &&
             now - st.st_mtime > CHAT_LOG_TTL_S) unlink(path);
@@ -460,6 +473,8 @@ static int chat_open_log(ChatOut *out, const char *id) {
     chat_cleanup_logs();
     snprintf(out->stream_id, sizeof out->stream_id, "%s", id);
     snprintf(out->log_path, sizeof out->log_path, "/tmp/lume-chat-%s.sse", id);
+    snprintf(out->cancel_path, sizeof out->cancel_path,
+             "/tmp/lume-chat-%s.cancel", id);
     out->log_fd = open(out->log_path,
                        O_CREAT | O_EXCL | O_WRONLY | O_APPEND
 #ifdef O_NOFOLLOW
@@ -469,10 +484,47 @@ static int chat_open_log(ChatOut *out, const char *id) {
     return out->log_fd >= 0 ? 0 : -1;
 }
 
+/* Create the explicit-stop marker. O_NOFOLLOW + 0600 keeps another local
+ * user from pre-creating a symlink under our random id. */
+static int chat_write_cancel(const char *id) {
+    if (!id || !id[0]) return -1;
+    char path[128];
+    snprintf(path, sizeof path, "/tmp/lume-chat-%s.cancel", id);
+    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC
+#ifdef O_NOFOLLOW
+                  | O_NOFOLLOW
+#endif
+                  , 0600);
+    if (fd < 0) return -1;
+    close(fd);
+    return 0;
+}
+
+static int chat_cancel_marker(const char *id) {
+    if (!id || !id[0]) return 0;
+    char path[128];
+    snprintf(path, sizeof path, "/tmp/lume-chat-%s.cancel", id);
+    return access(path, F_OK) == 0;
+}
+
+/* Reply to a replay of a stream the user explicitly stopped. */
+static void chat_cancel_reply(int fd, int after) {
+    char out[192];
+    snprintf(out, sizeof out,
+             "id: %d\ndata: {\"t\":\"error\",\"d\":\"stream canceled\"}\n\n"
+             "id: %d\ndata: {\"t\":\"done\"}\n\n",
+             after + 1, after + 2);
+    net_write_all(fd, out, strlen(out));
+}
+
 /* Replay an existing log. `after` is the last id the client already has.
  * Blocks until done or timeout; the live writer appends while we tail. */
 static void chat_replay(const char *id, int after, int client_fd) {
     if (!id || !id[0]) return;
+    if (chat_cancel_marker(id)) {
+        chat_cancel_reply(client_fd, after);
+        return;
+    }
     char path[128];
     snprintf(path, sizeof path, "/tmp/lume-chat-%s.sse", id);
     int rfd;
@@ -496,6 +548,11 @@ static void chat_replay(const char *id, int after, int client_fd) {
     size_t cap = 0;
     ssize_t n;
     for (;;) {
+        if (!done && chat_cancel_marker(id)) {
+            chat_cancel_reply(client_fd, cur >= 0 ? cur : after);
+            done = 1;
+            break;
+        }
         if ((n = getline(&line, &cap, f)) >= 0) {
             if (strncmp(line, "id: ", 4) == 0) {
                 cur = atoi(line + 4);
@@ -533,6 +590,17 @@ static void chat_replay(const char *id, int after, int client_fd) {
     }
 }
 
+/* Small non-SSE reply used by the explicit-cancel branch. The normal
+ * serializer (http_resp.c) frees response->body after sending. */
+static void chat_json_reply(HttpResponse *response, int status,
+                            const char *status_text, const char *body) {
+    response->status_code = status;
+    strcpy(response->status_text, status_text);
+    strcpy(response->content_type, "application/json");
+    response->body = strdup(body ? body : "");
+    response->body_length = response->body ? (int)strlen(response->body) : 0;
+}
+
 int llm_handle_chat(const HttpRequest *request, HttpResponse *response,
                     int client_fd) {
     /* M4: reject cross-origin / non-POST before any generation or memory
@@ -554,6 +622,25 @@ int llm_handle_chat(const HttpRequest *request, HttpResponse *response,
     out.fd = client_fd;
     out.ok = 1;
     out.log_fd = -1;
+
+    /* Parse first so an explicit stop can answer with a normal JSON response
+     * instead of opening an SSE stream it would never use. */
+    ChatRequest *cr = malloc(sizeof *cr);
+    int parsed = cr ? chat_parse_body(request->body, cr) : -1;
+    if (cr && parsed == 0 && cr->cancel) {
+        if (!cr->stream_id[0]) {
+            chat_json_reply(response, 400, "Bad Request",
+                            "{\"ok\":false,\"error\":\"streamId required\"}");
+        } else if (chat_write_cancel(cr->stream_id) != 0) {
+            chat_json_reply(response, 500, "Internal Server Error",
+                            "{\"ok\":false,\"error\":\"cancel failed\"}");
+        } else {
+            chat_json_reply(response, 200, "OK", "{\"ok\":true}");
+        }
+        free(cr);
+        return 0;
+    }
+
     /* HTTP response head (status line + headers). The stdio transport has no
      * HTTP envelope at all — the client reads SSE frames off a pipe — so the
      * head is skipped there; writing it would inject a status line into the
@@ -567,10 +654,9 @@ int llm_handle_chat(const HttpRequest *request, HttpResponse *response,
         }
     }
 
-    ChatRequest *cr = malloc(sizeof *cr);
     if (!cr) {
         sse_event(&out, "error", "out of memory");
-    } else if (chat_parse_body(request->body, cr) != 0) {
+    } else if (parsed != 0) {
         sse_event(&out, "error", "request body must be JSON: {message, history?}");
     } else {
         /* Reconnect: replay the logged tail instead of starting a new

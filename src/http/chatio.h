@@ -6,6 +6,8 @@
 /* SSE transport primitives shared by the chat modules: the per-connection
  * output state and the event emitter. The envelope contract lives in the
  * node backend (react-ssr/server/chat.ts) and is mirrored verbatim:
+ *   id: N
+ *   data: {"t":"meta","d":"<streamId>"}\n\n  first event, resumable stream id
  *   data: {"t":"delta","d":"<text>"}\n\n   incremental tokens
  *   data: {"t":"note","d":"<text>"}\n\n    one-off status line (tool traces
  *                                          ride this today — the page
@@ -15,7 +17,7 @@
 
 typedef struct {
     int fd;
-    int ok;    /* 0 only when both the client and the resume log are unusable */
+    int ok;    /* 0 when the stream cannot continue: client+log gone, or canceled */
     int bytes; /* head + events written (feeds the access log) */
     int cap_on;/* 1 to capture streamed "delta" text into cap */
     sbuf cap;  /* session transcript capture buffer (cap_on gates it) */
@@ -24,6 +26,7 @@ typedef struct {
     int client_gone;    /* client write failed; keep generating into log */
     char stream_id[40]; /* server-minted id; empty = no resume */
     char log_path[128];
+    char cancel_path[128]; /* set by chat_open_log; explicit stop marker */
 } ChatOut;
 
 /* SSE response head, written once by llm_handle_chat before any events. */

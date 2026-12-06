@@ -79,6 +79,7 @@ typedef struct {
     char model[AGENT_MODEL_MAX + 1];               /* optional per-request model override */
     char stream_id[40];                            /* resume id from a reconnect */
     int after;                                     /* last SSE event id already seen */
+    int cancel;                                    /* explicit stop for stream_id */
     char system[AGENT_SYSTEM_MAX + 1];             /* optional per-request system prompt
                                                       (business task soul injected by the
                                                       sidecar; appended as system_extra so it

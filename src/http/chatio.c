@@ -22,6 +22,25 @@ const char CHAT_SSE_HEAD[] =
     "Connection: close\r\n"
     "\r\n";
 
+/* Explicit stop is different from a dropped browser socket: the client knows
+ * the stream id and asks the gateway to abandon it. A marker file keeps the
+ * cancel decision lock-free across request threads; the active SSE thread
+ * checks it every few events (and on heartbeat), closes its journal and
+ * flips ok so the agent loop stops instead of burning tokens into a log
+ * nobody will resume. The marker is left for replay to answer "canceled"
+ * until chat_cleanup_logs() expires it. */
+static int chat_canceled(ChatOut *out) {
+    if (!out->cancel_path[0] || access(out->cancel_path, F_OK) != 0) return 0;
+    if (out->log_fd >= 0) {
+        close(out->log_fd);
+        out->log_fd = -1;
+    }
+    if (out->log_path[0]) unlink(out->log_path);
+    out->ok = 0;
+    out->client_gone = 1;
+    return 1;
+}
+
 int net_write_all(int fd, const char *buf, size_t n) {
     size_t off = 0;
     while (off < n) {
@@ -37,6 +56,13 @@ int net_write_all(int fd, const char *buf, size_t n) {
 }
 
 void sse_event(ChatOut *out, const char *type, const char *data) {
+    /* Cancellation is checked every four events and always before a
+     * terminal frame: cheap enough for per-token deltas, but a stop must
+     * never let the final done/error slip into the journal. */
+    int check_cancel = ((out->seq & 3) == 0 ||
+                        strcmp(type, "done") == 0 ||
+                        strcmp(type, "error") == 0);
+    if (check_cancel && chat_canceled(out)) return;
     sbuf b = {0};
     char seqbuf[24];
     snprintf(seqbuf, sizeof seqbuf, "%d", out->seq);
@@ -82,6 +108,7 @@ void sse_event(ChatOut *out, const char *type, const char *data) {
 void sse_heartbeat(ChatOut *out) {
     static const char beat[] = ":\n\n";
     if (!out->ok || out->client_gone) return;
+    if (chat_canceled(out)) return;
     if (net_write_all(out->fd, beat, sizeof beat - 1) == 0) {
         out->bytes += (int)(sizeof beat - 1);
     } else {
