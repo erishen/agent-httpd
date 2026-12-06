@@ -751,17 +751,17 @@ static McpServerCfg *find_server(const char *id) {
  * This is a hard stop for read/write/read_multiple/move/search paths, not a
  * filename filter (directory listings may still show the names). */
 static int mcp_path_component_sensitive(const char *s, size_t n) {
-    if (n == 4 && strncmp(s, ".env", 4) == 0) return 1;
-    if (n > 5 && strncmp(s, ".env.", 5) == 0) {
+    if (n == 4 && strncasecmp(s, ".env", 4) == 0) return 1;
+    if (n > 5 && strncasecmp(s, ".env.", 5) == 0) {
         size_t tail = n - 5;
         const char *t = s + 5;
         /* Examples/templates are documentation, not credentials. */
-        if (tail == 7 && strncmp(t, "example", 7) == 0) return 0;
-        if (tail == 6 && strncmp(t, "sample", 6) == 0) return 0;
-        if (tail == 8 && strncmp(t, "template", 8) == 0) return 0;
+        if (tail == 7 && strncasecmp(t, "example", 7) == 0) return 0;
+        if (tail == 6 && strncasecmp(t, "sample", 6) == 0) return 0;
+        if (tail == 8 && strncasecmp(t, "template", 8) == 0) return 0;
         return 1;
     }
-    if (n == 5 && strncmp(s, ".data", 5) == 0) return 1;
+    if (n == 5 && strncasecmp(s, ".data", 5) == 0) return 1;
     return 0;
 }
 
