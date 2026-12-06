@@ -422,8 +422,8 @@ static int chat_origin_ok(const HttpRequest *request) {
  * validation in chat_parse_body(). Logs are best-effort: a failure disables
  * resume for that stream but never aborts the answer. */
 
-#define CHAT_RESUME_MAX_MS 300000
-#define CHAT_LOG_TTL_S 3600
+#define CHAT_RESUME_MAX_MS 180000
+#define CHAT_LOG_TTL_S 900
 
 /* Best-effort sweep of stale replay logs. Active logs are appended on every
  * event, so their mtime stays fresh; a stream that lives longer than the TTL

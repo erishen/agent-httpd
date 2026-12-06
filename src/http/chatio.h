@@ -22,6 +22,7 @@ typedef struct {
     int cap_on;/* 1 to capture streamed "delta" text into cap */
     sbuf cap;  /* session transcript capture buffer (cap_on gates it) */
     int log_fd;         /* append-only resume log; -1 disables resume */
+    size_t log_bytes;   /* bytes appended to log_fd (cap enforced) */
     int seq;            /* last emitted event id (SSE "id:" line) */
     int client_gone;    /* client write failed; keep generating into log */
     char stream_id[40]; /* server-minted id; empty = no resume */

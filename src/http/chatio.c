@@ -11,6 +11,10 @@
 #include "chatio.h"
 #include "minijson.h"
 
+/* A single answer should never be able to fill /tmp. 8 MiB is far above a
+ * normal chat turn, but bounds one runaway tool output or repeated retries. */
+#define CHAT_LOG_MAX_BYTES (8u * 1024u * 1024u)
+
 const char CHAT_SSE_HEAD[] =
     "HTTP/1.1 200 OK\r\n"
     "Content-Type: text/event-stream\r\n"
@@ -77,6 +81,15 @@ void sse_event(ChatOut *out, const char *type, const char *data) {
     }
     sb_str(&b, "}\n\n");
     if (!b.oom) {
+        /* Cap the journal before appending: once it is too large, drop the
+         * journal and let the live stream finish. A reconnect then gets
+         * "stream expired", but a runaway answer cannot exhaust the disk. */
+        if (out->log_fd >= 0 &&
+            out->log_bytes + b.len > CHAT_LOG_MAX_BYTES) {
+            close(out->log_fd);
+            out->log_fd = -1;
+            if (out->client_gone) out->ok = 0;
+        }
         /* Resume log is authoritative: write every event even after the
          * browser socket is gone, so a reconnect can replay the missing tail. */
         if (out->log_fd >= 0) {
@@ -84,6 +97,8 @@ void sse_event(ChatOut *out, const char *type, const char *data) {
                 close(out->log_fd);
                 out->log_fd = -1;
                 if (out->client_gone) out->ok = 0;
+            } else {
+                out->log_bytes += b.len;
             }
         }
         if (out->ok && !out->client_gone) {
@@ -97,6 +112,8 @@ void sse_event(ChatOut *out, const char *type, const char *data) {
          * generating into a void (the old code kept ok=1 here). */
         if (out->client_gone && out->log_fd < 0) out->ok = 0;
         out->seq++;
+    } else {
+        out->ok = 0;
     }
     /* session capture: mirror content deltas into the transcript buffer */
     if (!b.oom && data && strcmp(type, "delta") == 0 && out->cap_on) {

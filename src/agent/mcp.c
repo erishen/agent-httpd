@@ -744,12 +744,79 @@ static McpServerCfg *find_server(const char *id) {
     return NULL;
 }
 
+/* The filesystem MCP server's root is deliberately broad (the agent needs
+ * project files), so a root-level warning is not enough: .env files and the
+ * .data transcript store sit in subdirectories. Refuse path arguments that
+ * name those components before the request reaches the external server.
+ * This is a hard stop for read/write/read_multiple/move/search paths, not a
+ * filename filter (directory listings may still show the names). */
+static int mcp_path_component_sensitive(const char *s, size_t n) {
+    if (n == 4 && strncmp(s, ".env", 4) == 0) return 1;
+    if (n > 5 && strncmp(s, ".env.", 5) == 0) {
+        size_t tail = n - 5;
+        const char *t = s + 5;
+        /* Examples/templates are documentation, not credentials. */
+        if (tail == 7 && strncmp(t, "example", 7) == 0) return 0;
+        if (tail == 6 && strncmp(t, "sample", 6) == 0) return 0;
+        if (tail == 8 && strncmp(t, "template", 8) == 0) return 0;
+        return 1;
+    }
+    if (n == 5 && strncmp(s, ".data", 5) == 0) return 1;
+    return 0;
+}
+
+static int mcp_path_is_sensitive(const char *path) {
+    const char *p = path;
+    while (p && *p) {
+        size_t n = strcspn(p, "/\\");
+        if (mcp_path_component_sensitive(p, n)) return 1;
+        p += n;
+        if (*p == '/' || *p == '\\') p++;
+    }
+    return 0;
+}
+
+static int mcp_args_path_sensitive(const char *args_json) {
+    static const char *const keys[] = {"path", "source", "destination", NULL};
+    for (int i = 0; keys[i]; i++) {
+        const char *v = jfind_value(args_json, keys[i]);
+        if (v && *v == '"') {
+            char path[4096];
+            if (jread_string(&v, path, sizeof path) &&
+                mcp_path_is_sensitive(path)) return 1;
+        }
+    }
+    const char *v = jfind_value(args_json, "paths");
+    if (v && *v == '[') {
+        v++;
+        for (;;) {
+            v = jws(v);
+            if (*v == ']') break;
+            if (*v == ',') { v++; continue; }
+            if (*v != '"') return 0; /* malformed; let server validate */
+            char path[4096];
+            if (!jread_string(&v, path, sizeof path)) return 0;
+            if (mcp_path_is_sensitive(path)) return 1;
+            v = jws(v);
+            if (*v == ',') v++;
+        }
+    }
+    return 0;
+}
+
 static void mcp_tool_runner(void *data, const char *args_json,
                             const char *session_id, sbuf *result) {
     (void)session_id;
     size_t idx = (size_t)(uintptr_t)data;
     if (idx >= (size_t)g_ntools) {
         sb_str(result, "error: internal mcp tool index out of range");
+        return;
+    }
+    /* Tool names are "<server>__<tool>"; the filesystem server is "fs". */
+    if (strncmp(g_tools[idx].mcp_name, "fs__", 4) == 0 &&
+        mcp_args_path_sensitive(args_json)) {
+        sb_str(result, "error: access denied - MCP filesystem refuses "
+                       ".env/.data paths");
         return;
     }
     mcp_call(g_tools[idx].mcp_name, args_json, result);
