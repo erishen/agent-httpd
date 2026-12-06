@@ -728,12 +728,17 @@ check "chat instance up" "1" "$chat_ready"
 chat_out=$(curl -s --max-time 15 -X POST "$CHAT_BASE/react/api/chat" \
     -H 'Content-Type: application/json' \
     -d '{"message":"hello there","history":[{"role":"weird","content":"skip"},{"role":"user","content":"a"},{"role":"assistant","content":"b"}]}')
-# deltas arrive token-split; join the stream into prose before asserting
-chat_join=$(printf '%s' "$chat_out" | tr -d '\n' | sed 's/data: {"t":"delta","d":"//g; s/"}//g')
+# deltas arrive token-split; join the stream into prose before asserting.
+# Every event now opens with an `id: <seq>` line (resumable-reconnect journal),
+# so drop those lines first — otherwise the ids sit between tokens and the
+# joined text is no longer contiguous ("C " id "demo " id "engine").
+chat_join=$(printf '%s' "$chat_out" | grep -v '^id: ' | tr -d '\n' | sed 's/data: {"t":"delta","d":"//g; s/"}//g')
 check "chat: C demo engine answers (not a relay)" "1" \
     "$(printf '%s' "$chat_join" | grep -c 'C demo engine')"
+# "opens with" means the note arrives before any delta — not "on line 2",
+# which stopped being true once the id: lines pushed it down.
 check "chat: opens with note event" "1" \
-    "$(printf '%s' "$chat_out" | head -2 | grep -c '"t":"note"')"
+    "$(printf '%s' "$chat_out" | awk '/"t":"delta"/{exit} /"t":"note"/{f=1} END{print f+0}')"
 check "chat: streams multiple delta events" "1" \
     "$(printf '%s' "$chat_out" | grep -c '"t":"delta"' | awk '{print ($1 > 3) ? 1 : 0}')"
 check "chat: terminates with done event" "1" \
@@ -784,7 +789,7 @@ if command -v python3 >/dev/null 2>&1; then
     done
     check "chat upstream instance up" "1" "$chat2_ready"
     join_deltas() {
-        printf '%s' "$1" | tr -d '\n' | sed 's/data: {"t":"delta","d":"//g; s/"}//g'
+        printf '%s' "$1" | grep -v '^id: ' | tr -d '\n' | sed 's/data: {"t":"delta","d":"//g; s/"}//g'
     }
     u1=$(curl -s --max-time 10 -X POST "$CHAT2_BASE/react/api/chat" \
         -H 'Content-Type: application/json' -d '{"message":"你好"}')
