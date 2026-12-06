@@ -750,6 +750,39 @@ static McpServerCfg *find_server(const char *id) {
  * name those components before the request reaches the external server.
  * This is a hard stop for read/write/read_multiple/move/search paths, not a
  * filename filter (directory listings may still show the names). */
+static int mcp_ends_with(const char *s, size_t n, const char *suffix) {
+    size_t m = strlen(suffix);
+    return n >= m && strncasecmp(s + n - m, suffix, m) == 0;
+}
+
+/* Common credential filenames outside .env/.data. These are intentionally
+ * basename rules: a project may keep .npmrc or a service-account JSON at any
+ * depth, and the fs tool has no way to know which one is a template. */
+static int mcp_credential_basename(const char *s, size_t n) {
+    if (n == 6 && strncasecmp(s, ".npmrc", 6) == 0) return 1;
+    if (n == 6 && strncasecmp(s, ".netrc", 6) == 0) return 1;
+    if (n == 6 && strncasecmp(s, ".envrc", 6) == 0) return 1;
+    if (n == 7 && strncasecmp(s, ".pypirc", 7) == 0) return 1;
+    /* config.json is commonly where app/API credentials are pasted. We cannot
+     * distinguish a safe settings file from a credential file by name, so the
+     * fail-closed default is to deny it; narrow the MCP root or add a safe
+     * exception if a task genuinely needs one. */
+    if (n == 11 && strncasecmp(s, "config.json", 11) == 0) return 1;
+    if (n == 16 && strncasecmp(s, ".git-credentials", 16) == 0) return 1;
+    if (n >= 6 && strncasecmp(s, "id_rsa", 6) == 0) return 1;
+    if (n >= 10 && strncasecmp(s, "id_ed25519", 10) == 0) return 1;
+    if (mcp_ends_with(s, n, ".pem") || mcp_ends_with(s, n, ".key") ||
+        mcp_ends_with(s, n, ".p12") || mcp_ends_with(s, n, ".pfx") ||
+        mcp_ends_with(s, n, ".token")) return 1;
+    if (mcp_ends_with(s, n, ".json")) {
+        if (n >= 11 && strncasecmp(s, "credentials", 11) == 0) return 1;
+        if (n >= 6 && strncasecmp(s, "secret", 6) == 0) return 1;
+        if (n >= 15 && strncasecmp(s, "service-account", 15) == 0) return 1;
+        if (n >= 13 && strncasecmp(s, "client_secret", 13) == 0) return 1;
+    }
+    return 0;
+}
+
 static int mcp_path_component_sensitive(const char *s, size_t n) {
     if (n == 4 && strncasecmp(s, ".env", 4) == 0) return 1;
     if (n > 5 && strncasecmp(s, ".env.", 5) == 0) {
@@ -762,7 +795,7 @@ static int mcp_path_component_sensitive(const char *s, size_t n) {
         return 1;
     }
     if (n == 5 && strncasecmp(s, ".data", 5) == 0) return 1;
-    return 0;
+    return mcp_credential_basename(s, n);
 }
 
 static int mcp_path_is_sensitive(const char *path) {
@@ -822,7 +855,7 @@ void mcp_call(const char *mcp_name, const char *args_json, sbuf *result) {
     if (strncmp(mcp_name, "fs__", 4) == 0 &&
         mcp_args_path_sensitive(args_json)) {
         sb_str(result, "error: access denied - MCP filesystem refuses "
-                       ".env/.data paths");
+                       "credential or state files");
         return;
     }
     const McpToolInfo *t = NULL;
