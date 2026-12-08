@@ -485,15 +485,21 @@ the handler may already have committed a row. fastapi-web's 11-09 bug
 was exactly "data saved but 500"; the lume equivalent is "data saved but
 malformed response".
 
-- [ ] Decide and document the header-value policy: reject non-ASCII
-      values in the bridge (fail-closed, before any side effect), or
-      explicitly allow obs-text with a documented encoding. Add a
-      real-server regression that sends a UTF-8 header value and asserts
-      a clean rejection with no committed row. Do not silently strip.
-- [ ] Document the safe pattern for dependent projects: privacy notices
-      and any human-readable text go in the response **body**; headers
-      carry only ASCII machine-readable markers (fastapi-web settled on
-      `X-Data-Protection: consent-required; pii-encrypted`).
+- [x] 2026-12-07: **fail-closed ASCII-only** in the host bridge
+      (`lume/lang/bridge.c` `envelope_headers`): a value may carry HTAB /
+      SP / VCHAR only; a non-ASCII or control byte is rejected with a VM
+      error → 500 generic `Lume handler error` before a single byte is
+      appended to `extra_headers` (no silent strip, no obs-text).
+      `make check`'s `header-byte-gate` starts a real server with two
+      routes and asserts the UTF-8 value is refused with no `X-*` on the
+      wire while an ASCII marker is emitted verbatim.
+- [x] 2026-12-07: safe pattern documented in host `docs/LUME.md`
+      (envelope section): human-readable text (privacy notices, Chinese
+      text) belongs in `body`; headers carry only ASCII machine-readable
+      markers such as `X-Data-Protection: consent-required; pii-encrypted`.
+      The bridge validation is where the boundary is enforced; the
+      framework cannot roll back a row the handler already committed, so
+      build the header map before doing any side effect.
 
 ### Error responses leak configuration detail in one place
 
@@ -504,9 +510,12 @@ paths in this tree use `set_error_response` with a generic message,
 which is the same fail-closed posture fastapi-web adopted 11-09 for
 non-development environments.
 
-- [ ] Replace that body with a generic message and log the specific
-      reason server-side. Add a regression asserting the response body
-      contains neither an env var name nor a filesystem path.
+- [x] 2026-12-07: generic body
+      `{"ok":false,"detail":"authentication backend is temporarily unavailable"}`;
+      specific reason (`AUTH_REALM_FILE unset or unwritable`) goes to
+      stderr as `AUTH_LOGOUT: ...`. Smoke regression at the dedicated
+      auth instance asserts the generic detail, no env var / path in the
+      body, and the reason present in the server log.
 
 ### Retention cleanup has a pattern but no generic hook
 
@@ -516,11 +525,13 @@ in-process daemon thread and a one-shot CLI. This tree already has the
 thread pattern — `session_prune_thread` (`src/core/framework.c:389`,
 created at `:627`) — but nothing generic for application data.
 
-- [ ] If a fastapi-web-style service is ever ported, decide whether
-      retention jobs get a generic timer hook modeled on the session
-      pruner, or stay as external cron + one-shot CLI (fastapi-web ships
-      both). Do not add an implicit background writer to the request
-      path. Cross-ref: lume-core `TODO.md` P19.
+- [x] 2026-12-07 decision: **no generic retention hook, no implicit
+      background writer**. Retention stays external cron + one-shot CLI
+      (the pattern fastapi-web also ships); `session_prune_thread`
+      remains session-only. If a fastapi-web-style service is ported, it
+      may opt in to a named hook modeled on the session pruner, with its
+      own tests and a documented schedule — never on the request path.
+      Cross-ref: lume-core `TODO.md` P19.
 
 ### `Server: AgentHTTPD` is a fixed string
 
@@ -529,10 +540,11 @@ fingerprint", which this satisfies, so this is a policy question rather
 than a vulnerability — fastapi-web's 11-09 hardening suppressed the
 header entirely (`--no-server-header`).
 
-- [ ] Decide whether an env opt-out (`AGENTHTTPD_NO_SERVER_HEADER=1`) is
-      worth adding for parity, or record here that the fixed product
-      string is intentional and close the item. Do not spend a CI leg on
-      it.
+- [x] 2026-12-07 close: the code already went further than a boolean
+      opt-out — `AGENT_SERVER_HEADER` (`http_resp.c:198`) suppresses the
+      header when empty, renames it when non-empty, and keeps
+      `AgentHTTPD` when unset, matching FastAPI's `server_header=False`
+      parity without a second env name. No CI leg added.
 
 ### PII-at-rest research adds an option (c) on this side of the boundary
 
@@ -584,5 +596,7 @@ read, inline literal refused, wrong key leaks nothing).
       cases, so a future refactor cannot silently change the wire format.
 - [x] MySQL/PostgreSQL backends: same two hooks (`db_layer.c` bind loop and
       row JSON builder), verified end-to-end with `make db-e2e`.
-- [ ] Key custody: `LUME_PII_SECRET_PREV` covers rotation, but backup and
-      retirement of retired keys stays an operator responsibility.
+- [x] 2026-12-07: custody runbook recorded in `docs/PII_KEY_CUSTODY.md`
+      (backup / rotation / retirement of `LUME_PII_SECRET` and
+      `LUME_PII_SECRET_PREV`). No code change — encryption itself is
+      unchanged and key custody stays an operator responsibility.

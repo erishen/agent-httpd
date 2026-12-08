@@ -510,7 +510,7 @@ AUTH_BASE="http://localhost:$AUTH_PORT"
 HTPASSWD="/tmp/agent-httpd-htpasswd-test"
 printf 'alice:password123\nbob:cd29FLxV1BmJQ\n' > "$HTPASSWD"
 sleep 0.4
-AGENTHTTPD_ALLOW_WEAK_AUTH=1 "$SERVER" -p "$AUTH_PORT" -a "$HTPASSWD" -r "AuthTest" > /tmp/agent-httpd-auth.log 2>&1 &
+env -u AUTH_REALM_FILE AGENTHTTPD_ALLOW_WEAK_AUTH=1 "$SERVER" -p "$AUTH_PORT" -a "$HTPASSWD" -r "AuthTest" > /tmp/agent-httpd-auth.log 2>&1 &
 AUTH_PID=$!
 auth_ready=0
 i=0
@@ -535,6 +535,15 @@ check "auth: malformed Authorization -> 401" "401" \
     "$(status -H 'Authorization: Basic !!!notbase64!!!' "$AUTH_BASE/")"
 check "auth: protects CGI too" "1" \
     "$(curl -s --max-time 10 -u alice:password123 "$AUTH_BASE/cgi-bin/hello.cgi" | grep -c 'Hello from CGI!')"
+# P3-2: /logout with no AUTH_REALM_FILE is the one path that used to leak the
+# env var name into the client body; the specific reason must stay server-side.
+LOGOUT_BODY=$(curl -s --max-time 5 "$AUTH_BASE/logout")
+check "auth: logout failure body has generic detail" "1" \
+    "$(printf '%s' "$LOGOUT_BODY" | grep -c 'authentication backend is temporarily unavailable')"
+check "auth: logout failure body leaks no config" "0" \
+    "$(printf '%s' "$LOGOUT_BODY" | grep -c -E 'AUTH_REALM_FILE|/tmp/|/Users/|/home/')"
+check "auth: logout failure reason logged server-side" "1" \
+    "$(grep -c 'AUTH_LOGOUT: AUTH_REALM_FILE unset or unwritable' /tmp/agent-httpd-auth.log)"
 kill "$AUTH_PID" 2>/dev/null
 wait "$AUTH_PID" 2>/dev/null
 rm -f "$HTPASSWD"

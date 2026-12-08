@@ -426,9 +426,13 @@ int process_request(HttpRequest *request, HttpResponse *response, int client_fd)
             len = snprintf(out, sizeof(out),
                            "{\"ok\":true,\"realm\":%d,\"user\":\"%s\"}\n", n,
                            user_verified ? cu : "");
-        else
+        else {
+            /* P3: keep the config fact server-side. The client gets a generic
+             * message; the specific reason stays in the server log. */
+            fprintf(stderr, "AUTH_LOGOUT: AUTH_REALM_FILE unset or unwritable\n");
             len = snprintf(out, sizeof(out),
-                           "{\"ok\":false,\"detail\":\"AUTH_REALM_FILE unset or unwritable\"}\n");
+                           "{\"ok\":false,\"detail\":\"authentication backend is temporarily unavailable\"}\n");
+        }
         response->status_code = 200;
         strcpy(response->status_text, "OK");
         strcpy(response->content_type, "application/json");
