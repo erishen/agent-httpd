@@ -352,6 +352,12 @@ full process record live in [docs/FRAMEWORK.md](docs/FRAMEWORK.md).
 
 ## Build & run
 
+Prebuilt kits: every tagged release publishes
+`agent-httpd-<os>-<arch>.tar.gz` (linux/darwin × x64/arm64) containing
+`bin/agent-httpd`, `bin/libagenthttpd.a`, and the `src/` headers and sources
+they were built from, plus a `.sha256`. Building from source below is still the
+supported path when your toolchain differs from the runner's.
+
 ```bash
 # Build
 make

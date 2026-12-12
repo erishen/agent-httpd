@@ -163,6 +163,10 @@ make example-run   # 构建 bin/libagenthttpd.a + examples/embedded 并起服在
 
 ## 构建与运行
 
+预编译包:每个 tag 发布 `agent-httpd-<os>-<arch>.tar.gz`(linux/darwin × x64/arm64),
+内含 `bin/agent-httpd`、`bin/libagenthttpd.a` 以及构建它们的 `src/` 头文件与源码,
+另附 `.sha256`。工具链与 CI runner 不同时,仍以下面的源码构建为准。
+
 ```bash
 # 构建
 make
