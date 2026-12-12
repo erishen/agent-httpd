@@ -1,0 +1,226 @@
+name: Release
+
+# Publishing workflow: pushing a v* tag builds the server and the static
+# library on each platform natively and attaches
+# `agent-httpd-<os>-<arch>.tar.gz` + `.sha256` to that tag's GitHub Release
+# (created here if it does not exist).
+#
+# The artifact is a dev kit, not a single binary: bin/agent-httpd (the server)
+# and bin/libagenthttpd.a (what lume links) are both built from the same
+# objects, and a platform's prebuilt .a is only usable next to that platform's
+# headers. So the tarball carries src/ as well — sources and headers — which
+# also means a consumer whose toolchain differs from the runner's can rebuild
+# instead of trusting a binary it cannot verify.
+#
+# Firing on main/PR pushes too (upload is tag-only) is deliberate: the platform
+# matrices in the sibling repos only ever failed first on a tag, which is the
+# worst possible time to learn that a runner image moved.
+#
+# Note: the matrix uploads into one release concurrently. `gh release upload`
+# operates per tag, so parallel jobs are safe; fail-fast: false keeps one
+# platform's failure from erasing the others' assets.
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*'
+  pull_request:
+
+# Only `build` attaches assets, so only `build` gets write.
+permissions:
+  contents: read
+
+# Never cancel a tagged release mid-upload: a half-attached asset set is worse
+# than a queued build. Still grouped per ref.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ci.yml gates v* tags as well, but two workflows cannot `needs:` each other:
+  # a red CI run never stopped this workflow from uploading assets. Repeating
+  # the essential legs here is what actually makes "tests passed" a publish
+  # precondition.
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+
+      - name: Install Linux build deps
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcrypt-dev
+
+      - name: Privacy guard (byte-level patterns over HEAD)
+        run: make privacycheck
+
+      - name: Full smoke suite (HTTP / CGI / FastCGI)
+        run: make -j4 test
+
+      # A tag whose CHANGELOG has no matching heading ships a version nobody
+      # can look up, and the tag itself is the only record left. Same rule the
+      # sibling repos enforce with check-release-version.py, inline because
+      # this repo has no version literal in its build to cross-check.
+      - name: "Assert the tag has a CHANGELOG entry"
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          set -e
+          tag="${GITHUB_REF_NAME#v}"
+          declared=$(sed -n 's/^## \[\([0-9][^]]*\)\].*/\1/p' CHANGELOG.md | head -1)
+          echo "tag=$tag CHANGELOG newest heading=$declared"
+          [ -n "$declared" ] || { echo "no versioned heading found in CHANGELOG.md"; exit 1; }
+          [ "$tag" = "$declared" ] || {
+            echo "release tag $GITHUB_REF_NAME does not match CHANGELOG heading $declared";
+            echo "add a ## [$tag] section before cutting the tag"; exit 1; }
+
+  build:
+    needs: verify
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: agent-httpd-linux-x64
+          - os: ubuntu-24.04-arm
+            asset: agent-httpd-linux-arm64
+          # Pinned on purpose: macOS 14 images retired 2026-11-02 and
+          # `macos-latest` rolls over without notice.
+          - os: macos-15
+            asset: agent-httpd-darwin-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+
+      - name: Install Linux build deps
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcrypt-dev
+
+      - name: Build server and static library
+        run: make -j4 all lib
+
+      - name: Report platform and artifact type
+        run: uname -s -m && file bin/agent-httpd bin/libagenthttpd.a
+
+      # Staging runs on every event so the checksum + unpack verification below
+      # is exercised on main/PR, not first at a tagged release.
+      - name: Stage release tarball
+        run: |
+          asset="${{ matrix.asset }}"
+          mkdir -p "dist/$asset/bin"
+          cp bin/agent-httpd bin/libagenthttpd.a "dist/$asset/bin/"
+          cp -r src www examples LICENSE README.md README.zh.md CHANGELOG.md "dist/$asset/"
+          cd dist
+          tar -czf "$asset.tar.gz" "$asset"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$asset.tar.gz" > "$asset.sha256"
+          else
+            shasum -a 256 "$asset.tar.gz" > "$asset.sha256"
+          fi
+
+      - name: Verify the tarball unpacks to what it claims
+        run: |
+          asset="${{ matrix.asset }}"
+          mkdir -p /tmp/unpack && rm -rf "/tmp/unpack/$asset"
+          tar -xzf "dist/$asset.tar.gz" -C /tmp/unpack
+          test -x "/tmp/unpack/$asset/bin/agent-httpd"
+          test -f "/tmp/unpack/$asset/bin/libagenthttpd.a"
+          test -f "/tmp/unpack/$asset/src/agenthttpd.h"
+          # The archive must actually contain the library's symbols, not an
+          # empty `ar` archive that links to nothing.
+          nm -g "/tmp/unpack/$asset/bin/libagenthttpd.a" | grep -q " T " \
+            || { echo "libagenthttpd.a exports no text symbols"; exit 1; }
+          echo "==> $asset.tar.gz verified"
+
+      # darwin: the arm64 runner can cross-compile the x86_64 slice, and the
+      # SDK ships an x86_64 libsqlite3.tbd, so no Rosetta Homebrew detour is
+      # needed here (unlike lume, which links OpenSSL from Homebrew).
+      - name: Cross-build darwin-x64 and stage tarball
+        if: runner.os == 'macOS'
+        run: |
+          # make clean wipes dist/, which holds the arm64 tarball staged above.
+          mkdir -p "$RUNNER_TEMP/rel"
+          cp dist/agent-httpd-darwin-arm64.tar.gz dist/agent-httpd-darwin-arm64.sha256 "$RUNNER_TEMP/rel/"
+          make clean
+          make -j4 CC="clang -target x86_64-apple-darwin" all lib
+          file bin/agent-httpd
+          asset=agent-httpd-darwin-x64
+          mkdir -p "dist/$asset/bin"
+          cp bin/agent-httpd bin/libagenthttpd.a "dist/$asset/bin/"
+          cp -r src www examples LICENSE README.md README.zh.md CHANGELOG.md "dist/$asset/"
+          cd dist
+          tar -czf "$asset.tar.gz" "$asset"
+          shasum -a 256 "$asset.tar.gz" > "$asset.sha256"
+          cp "$RUNNER_TEMP/rel/"* . 2>/dev/null || true
+          # The x64 binary cannot run on an arm64 runner without Rosetta, so
+          # only the payload and the symbol table are checked here -- those are
+          # what silently break.
+          tar -tzf "$asset.tar.gz" | grep -qx "$asset/bin/agent-httpd"
+          nm -g "$asset/bin/libagenthttpd.a" | grep -q " T " \
+            || { echo "darwin-x64 libagenthttpd.a exports no text symbols"; exit 1; }
+
+      - name: Attach release assets (${{ matrix.asset }})
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" --generate-notes 2>/dev/null || true
+          gh release upload "$GITHUB_REF_NAME" \
+            "dist/${{ matrix.asset }}.tar.gz" "dist/${{ matrix.asset }}.sha256" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Attach cross-built darwin-x64 assets
+        if: startsWith(github.ref, 'refs/tags/') && runner.os == 'macOS'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" \
+            dist/agent-httpd-darwin-x64.tar.gz dist/agent-httpd-darwin-x64.sha256 \
+            --repo "$GITHUB_REPOSITORY" --clobber
+
+  # fail-fast: false lets one matrix leg fail while the others still upload, so
+  # a published release can be partial. This job is the only place that asserts
+  # the set is complete, and it turns that partial upload into a red run.
+  finalize:
+    needs: build
+    if: always() && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: "Verify the complete release asset set"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          if [ "${{ needs.build.result }}" != "success" ]; then
+            echo "build matrix result: ${{ needs.build.result }}"
+            echo "the release may contain only a subset of the assets"
+            exit 1
+          fi
+          assets=$(gh release view "$GITHUB_REF_NAME" \
+                     --repo "$GITHUB_REPOSITORY" \
+                     --json assets --jq '.assets[].name')
+          missing=0
+          for a in agent-httpd-linux-x64 agent-httpd-linux-arm64 \
+                   agent-httpd-darwin-arm64 agent-httpd-darwin-x64; do
+            for ext in tar.gz sha256; do
+              name="$a.$ext"
+              if ! printf '%s\n' "$assets" | grep -qx "$name"; then
+                echo "MISSING asset: $name"
+                missing=1
+              fi
+            done
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "release $GITHUB_REF_NAME has an incomplete asset set:"
+            printf '%s\n' "$assets"
+            exit 1
+          fi
+          echo "==> complete: 4 platforms x (tar.gz + sha256) attached"

@@ -1,0 +1,98 @@
+# Changelog
+
+All notable changes to agent-httpd are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/), and versions aim at
+[SemVer](https://semver.org/).
+
+Entries start at 0.12.1, when this file appeared; anything earlier lives in
+`git log v0.12.1`. The `Release` workflow asserts that the newest heading here
+matches the tag being published, so a tag cut without an entry fails instead of
+shipping a version nobody can look up.
+
+## [Unreleased]
+
+## [0.13.0] - 2026-12-12
+
+### Added
+
+- **Workers grow on demand**, so one long job can no longer starve the API;
+  `WORKER_MAX_REQUESTS` recycles workers between requests, and slow-queue
+  depth, wait high-water mark and the 503 count are exposed in metrics.
+- **Large file bodies stream from the master loop** instead of occupying a
+  worker for the duration of a download.
+- **Resumable SSE chat journals**: events persist per chat so a client that
+  reconnects continues where it stopped; an explicit cancel stops the stream,
+  and a midstream failure reports an error frame rather than a silent
+  truncation.
+- **MCP path guard**: file paths are confined to the project root
+  (case-insensitive component matching) and common credential files plus
+  `config.json` are denied — including for direct tool calls, which previously
+  bypassed the guard.
+- `LUME_SQLITE_ROW_CAP` makes the SQL row cap configurable.
+
+### Fixed
+
+- The CORS allowlist moved into its own translation unit, so single-file tests
+  link again (`test-db-smoke` needed `pii_crypt.c` as well).
+- The smoke suite tolerates `id:` lines when joining SSE chat deltas; with
+  resumable reconnects every event carries one, and flattening them into the
+  body broke the demo-engine and UTF-8 checks.
+- `WORKER_MAX_REQUESTS` is read before the base workers fork, where it used to
+  be read too late to apply.
+
+## [0.12.3] - 2026-11-11
+
+### Added
+
+- **Framework-layer PII field encryption** shared across sqlite, mysql and
+  postgres, with the policy loaded on the read path too and INSERTs attributed
+  correctly when they mix placeholders and literals.
+- CORS and server-header controls, stdio serving, and configurable redirect
+  phrases.
+
+### Fixed
+
+- The body tail that was not copied into the `MAX_RESPONSE_SIZE` buffer is now
+  streamed instead of dropped.
+- DNS is primed in the master before forking, rather than per worker through
+  curl.
+- Privacy guard: scans staged and worktree files and no longer trips the older
+  treecheck by tripping over its own source; CI gained the byte-level HEAD-blob
+  check (`make privacycheck`).
+- Dropped references to an unpublished sibling repo.
+
+## [0.12.2] - 2026-11-05
+
+### Added
+
+- Per-request `system` field (task soul) injected as `system_extra`.
+
+### Fixed
+
+- **Security**: CGI child processes get an fd/environment whitelist, and
+  `X-Forwarded-For` is read at the right offset — the previous parse could be
+  shifted by a client-supplied header.
+- CI declares least-privilege permissions, pins actions to commit SHAs, and
+  gives every job a `timeout-minutes`.
+
+## [0.12.1] - 2026-11-05
+
+### Added
+
+- Per-request model override in chat (the free/paid switch in the demo UI).
+- Request bodies beyond the 64 KiB buffer spool to a tempfile instead of
+  growing memory.
+
+### Fixed
+
+- **Security**: `session_id_new` draws 16 bytes of OS entropy and fails closed
+  when it cannot.
+- Body-OOM: `g_body_spool_bytes` moved into `http_parse.c`, which also fixed a
+  `test-unit` link failure.
+- Login rate-limit branch dereferenced the response with `.` instead of `->`,
+  so `retry_after` was written through a bad pointer.
+- `tools_api.c` was missing `internal.h`, leaving `request_is_same_origin`
+  implicitly declared.
+- CI: `test-db-smoke` gained the `tools_register` stub, the ubuntu-db job uses
+  the runner's preset MySQL credentials, and the React SSR CGI is warmed before
+  the smoke run to stop three flaky failures.
