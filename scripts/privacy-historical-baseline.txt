@@ -1,0 +1,31 @@
+# Historical privacy baseline -- read before editing.
+#
+# Each line is one blob id whose findings are ACCEPTED, because the blob sits in
+# this repository's *public history* and removing it would take a force-push.
+# All 5 entries are older versions of deploy/init-mcp-venvs.sh and
+# deploy/run-local-container.sh, written before those scripts were neutralised:
+# they named a private workspace in a path. The HEAD versions are clean --
+# `make privacycheck` scans them on every run and never consults this file. The
+# name itself is not spelled out here either: the guard's own rule flags it, and
+# it flagged this paragraph's first draft.
+#
+# Why blob ids and not a pattern: an id hashes its content, so new content is a
+# new id. A leak committed tomorrow therefore cannot hide behind an entry below,
+# and `make privacy-audit` turns red on it. That is the whole point of the file:
+# without it the audit is red on every run for reasons nobody can act on, and a
+# gate that is always red is a gate nobody reads.
+#
+# Excused blobs are counted in the audit's output on every run, so this list
+# cannot quietly become "everything is fine". `make privacycheck` (HEAD scope)
+# never consults it: excusing what you are about to commit is the one thing this
+# mechanism must not be able to do.
+#
+# Prune an entry only after the blob is gone from the object database (a scrub,
+# or a fresh clone that never had it). The audit warns about entries it no
+# longer sees instead of failing on them.
+
+72006b8228d7df88202bfc38ab244491cdae2f4e
+c603b1d97600eee80294cadbddcff0f4611ea3ba
+cba802e8297b12dc463645b94a12308947def75e
+ccae2b01b07f6540352985f988f813dd54e9fbec
+ce86cac848feea4fbbc08a7a8bcdb853293958a1

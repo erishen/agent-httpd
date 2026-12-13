@@ -30,8 +30,35 @@ never "this repository has always been clean".
 Usage:
     scripts/check-repo-privacy.py          # HEAD + index + worktree (CI / make privacycheck)
     scripts/check-repo-privacy.py --all    # whole object database (audit only)
+    scripts/check-repo-privacy.py --all --baseline scripts/privacy-baseline.txt
+                                           # audit, excusing ONLY the recorded
+                                           # historical blobs (make privacy-audit)
 
-Exit: 0 clean, 1 leak found, 2 guard self-test failed, 3 git/tool error.
+Three copies, one implementation
+-------------------------------
+`lume`, `lume-core` and `agent-httpd` each carry this file, and they must stay
+byte-identical: a rule that exists in one repo and not another is a gate that
+silently got weaker, and nobody reads the diff of a guard they did not change.
+agent-httpd's copy did drift exactly that way -- it was missing the baseline
+machinery and one self-test rule for a year -- so it was resynced on
+2026-12-13. When you touch PATTERNS here, copy the file to the other two.
+
+Why a baseline
+--------------
+An audit that is red forever is an audit nobody reads. This repository's public
+history carries one class of leak that cannot be removed without a force-push,
+so `--all` reported the same 19 blobs on every run and the signal drowned.
+
+The baseline excuses findings **by blob id**, and that is the safe granularity:
+a blob id is a hash of its content, so a *new* leak is necessarily a *new*
+blob and cannot hide behind an excused id. `--baseline` is refused unless
+`--all` is also given -- a baseline must never be able to wave through a
+finding in the tree you are about to commit. Stale entries (blob no longer in
+the object database, e.g. after a scrub) are reported as warnings so the file
+gets pruned instead of quietly rotting.
+
+Exit: 0 clean, 1 leak found, 2 guard self-test failed, 3 git/tool error,
+      4 usage / baseline file error.
 """
 import os
 import re
@@ -84,6 +111,11 @@ SENSITIVE_NAME = re.compile(
 )
 ALLOWED_NAMES = {b".env.example"}
 
+# A baseline line is one full blob id (content hash). Short ids are refused on
+# purpose: an abbreviation that could match more than one object is exactly the
+# ambiguity a leak could hide in.
+BLOB_OID = re.compile(r"^[0-9a-f]{40}$")
+
 # Refuse to silently skip a file we cannot scan: an unreadable or oversized
 # worktree file is a tool error, never a pass.
 MAX_WORKTREE_BYTES = 64 * 1024 * 1024
@@ -135,6 +167,45 @@ def read_worktree(path, label):
         raise SystemExit(3)
 
 
+def parse_baseline(text):
+    """Blob ids from a baseline file. Never guesses: a bad line raises."""
+    oids = set()
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if not BLOB_OID.match(line):
+            raise ValueError(
+                "line %d: expected a 40-char lowercase blob id, got %r"
+                % (lineno, line[:60])
+            )
+        oids.add(line.encode())
+    return oids
+
+
+def load_baseline(path):
+    try:
+        with open(path, "r", encoding="utf8") as handle:
+            text = handle.read()
+    except OSError as exc:
+        sys.stderr.write("FAIL  cannot read baseline %s: %s\n" % (path, exc))
+        raise SystemExit(4)
+    try:
+        return parse_baseline(text)
+    except ValueError as exc:
+        sys.stderr.write("FAIL  %s: %s\n" % (path, exc))
+        raise SystemExit(4)
+
+
+def excused(oid, baseline):
+    """A recorded blob id excuses its findings; every other id is still judged.
+
+    Safe by construction: blob ids hash their content, so new content is a new
+    id. Nothing can be smuggled in behind an excused entry.
+    """
+    return oid is not None and baseline is not None and oid in baseline
+
+
 def self_test():
     """Prove every pattern still fires before declaring anything clean."""
     samples = {
@@ -169,7 +240,28 @@ def self_test():
     if scan(read_worktree(os.fsencode(GUARD_SOURCE), "guard source")):
         sys.stderr.write("FAIL  self-test: guard's own worktree copy trips rules\n")
         raise SystemExit(2)
-    return len(samples) + 1
+    # A baseline is a way to *not* fail, so it gets the strictest treatment:
+    # the listed id is excused, an unlisted id still fails, an empty baseline
+    # excuses nothing, and an abbreviated id is refused instead of being
+    # accepted as a prefix of something.
+    listed, unlisted = b"a" * 40, b"b" * 40
+    if not excused(listed, parse_baseline(listed.decode() + "  # note\n")):
+        sys.stderr.write("FAIL  self-test: baseline did not excuse a listed blob\n")
+        raise SystemExit(2)
+    if excused(unlisted, {listed}) or excused(listed, set()):
+        sys.stderr.write("FAIL  self-test: baseline excused a blob it was not given\n")
+        raise SystemExit(2)
+    if excused(None, {listed}):
+        sys.stderr.write("FAIL  self-test: worktree entry (no id) was excused\n")
+        raise SystemExit(2)
+    try:
+        parse_baseline(listed.decode()[:10])
+    except ValueError:
+        pass
+    else:
+        sys.stderr.write("FAIL  self-test: baseline accepted a short blob id\n")
+        raise SystemExit(2)
+    return len(samples) + 2
 
 
 def nul_records(data):
@@ -243,15 +335,34 @@ def redact(label, value):
     return value[:100]
 
 
+USAGE = "usage: check-repo-privacy.py [--all [--baseline <file>]]\n"
+
+
+def parse_args(argv):
+    scope, baseline, rest = "HEAD", None, list(argv)
+    while rest:
+        arg = rest.pop(0)
+        if arg == "--all":
+            scope = "all objects"
+        elif arg == "--baseline":
+            if not rest:
+                sys.stderr.write(USAGE)
+                raise SystemExit(4)
+            baseline = rest.pop(0)
+        else:
+            sys.stderr.write(USAGE)
+            raise SystemExit(4)
+    if baseline is not None and scope != "all objects":
+        # A baseline exists to excuse history. Excusing the tree you are about
+        # to commit would be the one thing this guard must never allow.
+        sys.stderr.write("FAIL  --baseline requires --all (it never applies to HEAD)\n")
+        raise SystemExit(4)
+    return scope, baseline
+
+
 def main():
-    args = sys.argv[1:]
-    if args == ["--all"]:
-        scope = "all objects"
-    elif args:
-        sys.stderr.write("usage: check-repo-privacy.py [--all]\n")
-        raise SystemExit(3)
-    else:
-        scope = "HEAD"
+    scope, baseline_path = parse_args(sys.argv[1:])
+    baseline = load_baseline(baseline_path) if baseline_path else None
 
     # git path output is relative to the top level; make it true regardless of
     # which directory invoked the guard. GUARD_SOURCE is absolute already.
@@ -263,8 +374,16 @@ def main():
     entries = collect(scope)
 
     leaks = 0
+    excused_count = 0
+    seen_baseline = set()
     for oid, path in entries:
         label = path.decode("utf8", "replace")
+        if excused(oid, baseline):
+            # Recorded historical blob: counted, and reported once at the end
+            # so the number stays visible instead of silently forgotten.
+            seen_baseline.add(oid)
+            excused_count += 1
+            continue
         if sensitive_name(path):
             leaks += 1
             sys.stderr.write("FAIL  sensitive filename: %s\n" % label)
@@ -291,7 +410,27 @@ def main():
         sys.stderr.write(
             "FAIL  %d finding(s) across %d item(s) (scope=%s)\n" % (leaks, len(entries), scope)
         )
+        if baseline is not None:
+            sys.stderr.write(
+                "      %d recorded historical blob(s) were excused; the finding(s)\n"
+                "      above are NOT in %s -- that is a new leak, not this one.\n"
+                % (excused_count, baseline_path)
+            )
         raise SystemExit(1)
+
+    if baseline is not None:
+        stale = sorted(baseline - seen_baseline)
+        if stale:
+            # A scrubbed history is the happy version of this: the entry no
+            # longer resolves. Warn instead of failing, but say what to do.
+            sys.stderr.write(
+                "warn  %d baseline entry(ies) no longer present in the object "
+                "database (history scrubbed?): prune %s\n" % (len(stale), baseline_path)
+            )
+            for oid in stale[:5]:
+                sys.stderr.write("        %s\n" % oid.decode())
+            if len(stale) > 5:
+                sys.stderr.write("        ... and %d more\n" % (len(stale) - 5))
 
     if scope == "HEAD":
         note = "HEAD + index + non-ignored worktree; history NOT scanned; --all is a manual audit only"
@@ -299,12 +438,16 @@ def main():
     else:
         note = "whole object database"
         worktree = 0
+    if baseline is not None:
+        note += "; %d recorded historical blob(s) excused via %s" % (
+            excused_count, os.path.basename(baseline_path)
+        )
     print(
         "ok    %d item(s) from %s: no build-machine path / workspace name / "
         "credential / sensitive filename" % (len(entries), scope)
     )
     print(
-        "      scope=%s (%s); worktree=%d; self-test=%d/4 rules live"
+        "      scope=%s (%s); worktree=%d; self-test=%d rule(s) live"
         % (scope, note, worktree, rules)
     )
     return 0

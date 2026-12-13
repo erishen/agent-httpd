@@ -13,6 +13,12 @@ shipping a version nobody can look up.
 
 ### Added
 
+- **`make privacy-audit` — the history scan, with the five excused blobs
+  written down.** See the Fixed entry below for why the file exists and what it
+  excuses. The target is not part of `check` or `test`: it walks all 887 objects
+  in the database and answers a question about published history, not about the
+  tree someone is about to commit. Run it before a release or after a scrub.
+
 - **`make check` — the fast leg — and CI now actually runs the lint pass.**
   `make lint` landed in 0.13.1 but no workflow invoked it, so the stricter
   flags were only enforced on machines where someone remembered to type it.
@@ -35,6 +41,29 @@ shipping a version nobody can look up.
   （当前为空）。
 
 ### Fixed
+
+- **The privacy guard was a year-stale copy, so this repo's gate was weaker
+  than the sibling repos'.** `scripts/check-repo-privacy.py` is carried by
+  `lume`, `lume-core` and `agent-httpd`; the two siblings had moved on to the
+  `--all --baseline` form (blob-id baseline, five self-test rules) while this
+  copy still had the older four-rule version and no way to audit history. The
+  pattern set was byte-identical, so HEAD findings did not change — what changed
+  is that the audit is possible at all, and that all three files are
+  byte-identical again.
+
+  Running the audit for the first time surfaced the expected class of finding:
+  five older versions of `deploy/init-mcp-venvs.sh` and
+  `deploy/run-local-container.sh` naming a private workspace in a path. Those
+  blobs are in public history, so removing them would take a force-push (not
+  done, by policy). They are recorded in
+  `scripts/privacy-historical-baseline.txt` by full blob id — content-hashed, so
+  a *new* leak is a new id and cannot hide behind an entry — and the audit is
+  green with "5 recorded historical blob(s) excused" printed on every run.
+
+  The first draft of that baseline file spelled the workspace name out in its
+  own explanatory comment, and `make privacycheck` flagged it immediately: the
+  guard scans untracked worktree files too. Correct behaviour, and worth
+  recording as evidence the self-test is not decorative.
 
 - **The smoke suite no longer reports runner load as a bug.** Instance
   readiness waited 30 x 0.2s (6s), but an instance with an LLM base configured

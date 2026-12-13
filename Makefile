@@ -436,6 +436,13 @@ node-example: example
 privacycheck:
 	@python3 scripts/check-repo-privacy.py
 
+# The history audit: every object in the database, excusing only the recorded
+# historical blobs. Not part of `check` or `test` -- it walks the whole object
+# store (887 objects here) and it is about published history, not the tree you
+# are about to commit. Run it before a release or after a scrub.
+privacy-audit:
+	@python3 scripts/check-repo-privacy.py --all --baseline scripts/privacy-historical-baseline.txt
+
 clean:
 	rm -rf $(BUILD_DIR) bin examples/embedded
 
@@ -447,7 +454,7 @@ clean:
 todo:
 	@grep -n '^ *- \[ \]' TODO.md || echo "TODO.md: nothing pending"
 
-.PHONY: all lib example example-run node-example build-ssr typecheck build-cgis start run dev restart stop install uninstall check lint test bench clean react-server react-server-stop test-unit test-asan test-keepalive test-linux test-container test-upstream test-stream fuzz-http privacycheck todo
+.PHONY: all lib example example-run node-example build-ssr typecheck build-cgis start run dev restart stop install uninstall check lint test bench clean react-server react-server-stop test-unit test-asan test-keepalive test-linux test-container test-upstream test-stream fuzz-http privacycheck privacy-audit todo
 
 # Parser fuzzing (P12 follow-up): libFuzzer over http_parse.c + http_chunk.c.
 # Needs clang (mingw has no libFuzzer), so this runs in Linux CI; the same
