@@ -233,6 +233,13 @@ lint:
 	@echo "==> lint $(words $(SRCS)) source file(s)"
 	@$(CC) $(CFLAGS) $(SRCS) -fsyntax-only
 
+# The fast leg, and the same entry point lume and lume-core expose as
+# `make check`: what a source-only change should run before a push. Kept
+# separate from `test` on purpose -- `test` starts a real server over
+# HTTP/CGI/FastCGI and needs python3/node on PATH, so it is not something
+# you run reflexively after a one-line edit. CI runs both.
+check: lint
+
 test: all
 	@echo "Running smoke tests..."
 	@sh scripts/smoke-test.sh
@@ -440,7 +447,7 @@ clean:
 todo:
 	@grep -n '^ *- \[ \]' TODO.md || echo "TODO.md: nothing pending"
 
-.PHONY: all lib example example-run node-example build-ssr typecheck build-cgis start run dev restart stop install uninstall lint test bench clean react-server react-server-stop test-unit test-asan test-keepalive test-linux test-container test-upstream test-stream fuzz-http privacycheck todo
+.PHONY: all lib example example-run node-example build-ssr typecheck build-cgis start run dev restart stop install uninstall check lint test bench clean react-server react-server-stop test-unit test-asan test-keepalive test-linux test-container test-upstream test-stream fuzz-http privacycheck todo
 
 # Parser fuzzing (P12 follow-up): libFuzzer over http_parse.c + http_chunk.c.
 # Needs clang (mingw has no libFuzzer), so this runs in Linux CI; the same

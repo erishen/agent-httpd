@@ -371,6 +371,7 @@ make run        # compatibility alias for make start
 make dev        # dev mode: React HMR dev server (Vite middleware, port DEV_PORT=3000)
 make restart    # stop then start
 make stop       # graceful stop (SIGTERM)
+make check      # fast leg: lint every TU (-Wshadow -Wstrict-prototypes -Werror, ~2s)
 make test       # smoke tests (static/CGI/404)
 make install    # install to /usr/local (DESTDIR overridable)
 make uninstall  # uninstall

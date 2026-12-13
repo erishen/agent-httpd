@@ -11,6 +11,22 @@ shipping a version nobody can look up.
 
 ## [Unreleased]
 
+### Added
+
+- **`make check` — the fast leg — and CI now actually runs the lint pass.**
+  `make lint` landed in 0.13.1 but no workflow invoked it, so the stricter
+  flags were only enforced on machines where someone remembered to type it.
+  macOS and Ubuntu smoke now run `make check` (lint under Apple clang and
+  under the runner's GCC respectively, since glibc's headers warn where
+  Apple clang stays silent), and `check` is the same entry point name
+  `lume` and `lume-core` already expose: source-only changes run `check`,
+  the full `test` stays the thing that starts a real server.
+
+  While adding the steps, the workflow header was also wrong: it announced
+  "Six jobs" and then described five, omitting `ubuntu-fuzz` (libFuzzer over
+  the parser, the ASan+LSan suite, and the `LD_PRELOAD` body-OOM regression).
+  The missing paragraph is now there, and the permissions note says six.
+
 ### Changed
 
 - **`TODO.md` 写明了勾选约定，并新增 `make todo`。** `[x]` 表示已关闭（落地或明确

@@ -22,6 +22,12 @@
 #   macos-unit   — the compile gate under -Wall -Wextra -Werror plus the
 #                  standalone suites that need no live server: ASan/UBSan
 #                  unit tests and the keep-alive pipelining regression.
+#                  Also runs `make check` (the lint pass under Apple clang).
+#
+#   ubuntu-fuzz  — clang libFuzzer over the request parser (+ ASan/UBSan),
+#                  then the whole suite again under ASan+LSan and the
+#                  body-OOM 500 regression via LD_PRELOAD fault injection.
+#                  These need clang and -ldl, i.e. Linux only.
 #
 #   ubuntu-smoke — the full `make test` (scripts/smoke-test.sh): a real
 #                  server over HTTP/CGI/FastCGI. The CGI zoo's go/rust
@@ -31,6 +37,9 @@
 #                  exists, so the job needs no toolchain beyond the runner's
 #                  python3 + node; every missing runtime is skipped by the
 #                  script's own `command -v` guards rather than failed.
+#                  `make check` runs first, so the lint pass also sees the
+#                  runner's GCC (Apple clang stays silent on warnings that
+#                  only glibc's headers provoke).
 #
 #   ubuntu-db    — the optional remote backends (WITH_MYSQL=1 / WITH_PG=1)
 #                  compile AND reach a live server: fresh mysqld + postgres
@@ -49,7 +58,7 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Least privilege: all five jobs build and test; none writes to the repo.
+# Least privilege: all six jobs build and test; none writes to the repo.
 permissions:
   contents: read
 
@@ -96,6 +105,9 @@ jobs:
       - name: make all (-Wall -Wextra -Werror)
         run: make all
 
+      - name: make check (lint under Apple clang)
+        run: make check
+
       - name: make test-unit (ASan + UBSan)
         run: make test-unit
 
@@ -133,6 +145,9 @@ jobs:
           node --version
           python3 --version
           curl --version | head -1
+
+      - name: make check (lint under the runner's GCC)
+        run: make check
 
       - name: make test (scripts/smoke-test.sh full chain)
         run: make test
