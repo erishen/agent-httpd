@@ -11,6 +11,8 @@ shipping a version nobody can look up.
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-13
+
 ### Changed
 
 - **`-Wshadow` and `-Wstrict-prototypes` are now in `CFLAGS`,** matching the bar
@@ -25,6 +27,14 @@ shipping a version nobody can look up.
   what changed is that the next one cannot slip in. `make lint` is a
   syntax-only pass over all 36 TUs using the same `CFLAGS`, ~1s instead of a
   rebuild. gcc 12 on Linux and clang on macOS are both clean.
+
+### Fixed
+
+- **`pool_reap()` is declared in `src/httpd.h`.** `event.c` calls it on every
+  event-loop tick, but the prototype only ever lived in `internal.h`, so the
+  public umbrella header was missing a symbol the tree itself calls. Invisible
+  until the warning bar moved up: an `-Werror` build then failed with
+  implicit-function-declaration.
 
 ## [0.13.0] - 2026-12-12
 
