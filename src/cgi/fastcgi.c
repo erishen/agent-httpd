@@ -305,16 +305,19 @@ int forward_to_fcgi(const char *sock_path, const HttpRequest *request,
         char fchunk[65536];
         while (left > 0) {
             size_t want = left < (long)sizeof(fchunk) ? (size_t)left : sizeof(fchunk);
-            size_t n = fread(fchunk, 1, want, bf);
-            if (n == 0) {
+            size_t got = fread(fchunk, 1, want, bf);   /* not n: n is the URI length above */
+            if (got == 0) {
                 fclose(bf);
                 goto fail; /* temp file shorter than the declared length */
             }
-            if (send_frame(fd, FCGI_STDIN, 1, fchunk, n) < 0) {
+            if (send_frame(fd, FCGI_STDIN, 1, fchunk, got) < 0) {
                 fclose(bf);
                 goto fail;
             }
-            left -= (long)n;
+            /* got, not n: before -Wshadow this line silently referred to the
+             * inner n (bytes read), and n also names the URI length above -- the
+             * shadow made the two indistinguishable at a glance. */
+            left -= (long)got;
         }
         fclose(bf);
     }

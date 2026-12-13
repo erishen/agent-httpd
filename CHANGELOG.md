@@ -11,6 +11,21 @@ shipping a version nobody can look up.
 
 ## [Unreleased]
 
+### Changed
+
+- **`-Wshadow` and `-Wstrict-prototypes` are now in `CFLAGS`,** matching the bar
+  `lume-core` and the `lume` host tree already hold. Two renames were needed and
+  both were worth it: `src/cgi/fastcgi.c` had an inner `size_t n` shadowing the
+  URI length, and the `left -= (long)n` two lines below it only read as "bytes
+  read" *because* of the shadow — the compiler was the last reader who could
+  tell the two `n`s apart. `src/core/framework.c` had a loop variable `c`
+  shadowing `agenthttpd_config c`.
+
+  Behaviour is unchanged (the shadowed `n` was the intended one at every use);
+  what changed is that the next one cannot slip in. `make lint` is a
+  syntax-only pass over all 36 TUs using the same `CFLAGS`, ~1s instead of a
+  rebuild. gcc 12 on Linux and clang on macOS are both clean.
+
 ## [0.13.0] - 2026-12-12
 
 ### Added

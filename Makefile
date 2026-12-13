@@ -42,7 +42,12 @@ GC = $(if $(filter $(UNAME_S),Linux),$(GC_LINUX),$(GC_DARWIN))
 # layer subdir, so each #include "x.h" resolves no matter which subdir the
 # including .c lives in.
 INCDIRS = -I src -I src/core -I src/http -I src/cgi -I src/security -I src/agent
-CFLAGS = -Wall -Wextra -Werror -O2 $(INCDIRS) $(CFLAGS_EXTRA)
+# -Wshadow / -Wstrict-prototypes on top of -Wall -Wextra, same bar as
+# lume-core and the lume host tree. Worth the two renames it cost: the
+# fastcgi copy loop had an inner `n` shadowing the URI length, and the
+# `left -= (long)n` two lines below it was only readable as "bytes read"
+# because of the shadow.
+CFLAGS = -Wall -Wextra -Wshadow -Wstrict-prototypes -Werror -O2 $(INCDIRS) $(CFLAGS_EXTRA)
 # libsqlite3 for the native SQL tools (src/agent/sqlite_tool.c / src/agent/db_layer.c): macOS ships
 # the dylib in the SDK; Linux needs libsqlite3-dev (container build installs
 # it in the lume-build stage). The static container link (-static in
@@ -220,6 +225,13 @@ uninstall:
 	rm -f $(DESTDIR)$(INSTALL_DIR)/agent-httpd
 	rm -rf $(DESTDIR)$(CONFIG_DIR) $(DESTDIR)$(DATA_DIR)
 	echo "uninstalled."
+
+# Syntax-only pass over every TU: the same warnings CFLAGS already enforces,
+# but ~1s instead of a full rebuild, so it can be run before a commit. CFLAGS
+# carries the flags themselves, so this cannot drift from the real build.
+lint:
+	@echo "==> lint $(words $(SRCS)) source file(s)"
+	@$(CC) $(CFLAGS) $(SRCS) -fsyntax-only
 
 test: all
 	@echo "Running smoke tests..."
@@ -420,7 +432,7 @@ privacycheck:
 clean:
 	rm -rf $(BUILD_DIR) bin examples/embedded
 
-.PHONY: all lib example example-run node-example build-ssr typecheck build-cgis start run dev restart stop install uninstall test bench clean react-server react-server-stop test-unit test-asan test-keepalive test-linux test-container test-upstream test-stream fuzz-http privacycheck
+.PHONY: all lib example example-run node-example build-ssr typecheck build-cgis start run dev restart stop install uninstall lint test bench clean react-server react-server-stop test-unit test-asan test-keepalive test-linux test-container test-upstream test-stream fuzz-http privacycheck
 
 # Parser fuzzing (P12 follow-up): libFuzzer over http_parse.c + http_chunk.c.
 # Needs clang (mingw has no libFuzzer), so this runs in Linux CI; the same

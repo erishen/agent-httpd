@@ -593,11 +593,13 @@ int agenthttpd_run(const agenthttpd_config *cfg) {
         char tmp[1024];
         if (strlen(g_log_path) < sizeof tmp) {
             strcpy(tmp, g_log_path);
-            for (char *c = tmp + 1; *c; c++) {
-                if (*c == '/') {
-                    *c = '\0';
+            /* p, not c: the enclosing scope already has `agenthttpd_config c`, and
+             * -Wshadow is on tree-wide. */
+            for (char *p = tmp + 1; *p; p++) {
+                if (*p == '/') {
+                    *p = '\0';
                     if (mkdir(tmp, 0755) != 0 && errno != EEXIST) break;
-                    *c = '/';
+                    *p = '/';
                 }
             }
         }
