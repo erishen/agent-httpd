@@ -66,6 +66,11 @@ int pool_claim_slot_nb(char *tok_out);
 int pool_token_fd(void);
 int pool_dispatch_fd(int client_fd);
 void pool_return_token(char tok);
+/* Event-loop tick hook: refill any base slot whose child has vanished (OOM
+ * kill or WORKER_MAX_REQUESTS retirement) and re-issue its token, so a dead
+ * worker cannot shrink the pool permanently. No-op when the pool never
+ * started. */
+void pool_reap(void);
 /* Reap the pool's workers and release its fds at shutdown; no-op when the
  * pool never started. */
 void pool_shutdown(void);
