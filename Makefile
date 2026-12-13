@@ -432,7 +432,15 @@ privacycheck:
 clean:
 	rm -rf $(BUILD_DIR) bin examples/embedded
 
-.PHONY: all lib example example-run node-example build-ssr typecheck build-cgis start run dev restart stop install uninstall lint test bench clean react-server react-server-stop test-unit test-asan test-keepalive test-linux test-container test-upstream test-stream fuzz-http privacycheck
+# The TODO files mark closed decisions with [x] as well as landed work, so an
+# unchecked box is the only thing that means "pending here". This prints that
+# queue and nothing else -- the file is long on purpose (the reasoning for what
+# we decided *against* is the useful part), and reading it to find out whether
+# anything is left is exactly what went wrong before.
+todo:
+	@grep -n '^ *- \[ \]' TODO.md || echo "TODO.md: nothing pending"
+
+.PHONY: all lib example example-run node-example build-ssr typecheck build-cgis start run dev restart stop install uninstall lint test bench clean react-server react-server-stop test-unit test-asan test-keepalive test-linux test-container test-upstream test-stream fuzz-http privacycheck todo
 
 # Parser fuzzing (P12 follow-up): libFuzzer over http_parse.c + http_chunk.c.
 # Needs clang (mingw has no libFuzzer), so this runs in Linux CI; the same

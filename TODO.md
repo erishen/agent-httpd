@@ -1,5 +1,7 @@
 # TODO — agent-httpd
 
+**勾选约定（2026-12-13）**：`- [x]` = 已关闭 —— 要么已经落地，要么已经决定不做（推理保留在条目内）；`- [ ]` = 本仓真正待办。`make todo` 只列未勾选项。当前未勾选：0。
+
 ## Security — php2shell exposure through bundled PHP CGI
 
 Status: closed (2026-10-23). PHP kept as a demo member of the CGI zoo;

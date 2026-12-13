@@ -11,6 +11,13 @@ shipping a version nobody can look up.
 
 ## [Unreleased]
 
+### Changed
+
+- **`TODO.md` 写明了勾选约定，并新增 `make todo`。** `[x]` 表示已关闭（落地或明确
+  不做，推理保留），未勾选才表示本仓待办；这个文件 37 条全关闭已有一段时间，但
+  约定只存在于每个条目的正文里。现在顶部有一行说明，`make todo` 打印未勾选队列
+  （当前为空）。
+
 ### Fixed
 
 - **The smoke suite no longer reports runner load as a bug.** Instance
