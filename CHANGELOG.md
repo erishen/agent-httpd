@@ -11,6 +11,20 @@ shipping a version nobody can look up.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The smoke suite no longer reports runner load as a bug.** Instance
+  readiness waited 30 x 0.2s (6s), but an instance with an LLM base configured
+  spends up to its 10s llm-router sync budget before it opens the listener;
+  measured 4.2s on an idle machine, so a loaded CI runner overran the window
+  mid-sync. That surfaced as "chat PSE instance up" failing plus the three PSE
+  assertions behind it -- four failures, one slow start, zero defects. The
+  window is now 20s (still breaks on the first answer).
+
+  Each failed `check` also emits a `::error::` annotation when running under
+  Actions, because the job log needs a token to read: a red smoke run used to
+  leave "Process completed with exit code 2" and nothing else retrievable.
+
 ## [0.13.1] - 2026-12-13
 
 ### Changed

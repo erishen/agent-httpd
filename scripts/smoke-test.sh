@@ -72,6 +72,14 @@ check() {
     else
         echo "FAIL: $desc (expected=$expected actual=$actual)"
         fail=$((fail + 1))
+        # GitHub's job log needs a token to read, so a red smoke run used to be
+        # a dead end: the annotation only said "Process completed with exit
+        # code 2" and the one line naming the failed check sat in a log nobody
+        # could fetch. `::error::` turns each failure into an annotation, which
+        # the checks API serves without auth. Gated so local runs stay clean.
+        if [ -n "$GITHUB_ACTIONS" ]; then
+            echo "::error title=FAIL::${desc} (expected=${expected} actual=${actual})"
+        fi
     fi
 }
 
@@ -514,7 +522,7 @@ env -u AUTH_REALM_FILE AGENTHTTPD_ALLOW_WEAK_AUTH=1 "$SERVER" -p "$AUTH_PORT" -a
 AUTH_PID=$!
 auth_ready=0
 i=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 100 ]; do
     curl -s -o /dev/null --max-time 1 "$AUTH_BASE/" && auth_ready=1 && break
     i=$((i + 1))
     sleep 0.2
@@ -556,7 +564,7 @@ ETAG_BASE="http://localhost:$ETAG_PORT"
 ETAG_PID=$!
 etag_ready=0
 i=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 100 ]; do
     curl -s -o /dev/null --max-time 1 "$ETAG_BASE/" && etag_ready=1 && break
     i=$((i + 1))
     sleep 0.2
@@ -598,7 +606,7 @@ dd if=/dev/zero of="$TESTBIN" bs=1024 count=64 2>/dev/null
 CACHE_PID=$!
 cache_ready=0
 i=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 100 ]; do
     curl -s -o /dev/null --max-time 1 "$CACHE_BASE/" && cache_ready=1 && break
     i=$((i + 1))
     sleep 0.2
@@ -728,7 +736,7 @@ CHAT_BASE="http://localhost:$CHAT_PORT"
 CHAT_PID=$!
 chat_ready=0
 i=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 100 ]; do
     curl -s -o /dev/null --max-time 1 "$CHAT_BASE/" && chat_ready=1 && break
     i=$((i + 1))
     sleep 0.2
@@ -775,7 +783,7 @@ if command -v python3 >/dev/null 2>&1; then
     # static probe says nothing about the upstream being accept()ed yet
     fake_ready=0
     i=0
-    while [ "$i" -lt 30 ]; do
+    while [ "$i" -lt 100 ]; do
         curl -s -o /dev/null --max-time 1 -X POST \
             "http://localhost:$FAKE_PORT/v1/chat/completions" \
             -d '{"messages":[]}' && fake_ready=1 && break
@@ -791,7 +799,7 @@ if command -v python3 >/dev/null 2>&1; then
     CHAT2_PID=$!
     chat2_ready=0
     i=0
-    while [ "$i" -lt 30 ]; do
+    while [ "$i" -lt 100 ]; do
         curl -s -o /dev/null --max-time 1 "$CHAT2_BASE/" && chat2_ready=1 && break
         i=$((i + 1))
         sleep 0.2
@@ -836,7 +844,7 @@ if command -v python3 >/dev/null 2>&1; then
     FAKE2_PID=$!
     fake2_ready=0
     i=0
-    while [ "$i" -lt 30 ]; do
+    while [ "$i" -lt 100 ]; do
         curl -s -o /dev/null --max-time 1 -X POST \
             "http://localhost:$FAKE2_PORT/v1/chat/completions" \
             -d '{"messages":[]}' && fake2_ready=1 && break
@@ -852,9 +860,16 @@ if command -v python3 >/dev/null 2>&1; then
         LLM_MODEL=fake-1 LLM_TIMEOUT=15 \
         "$SERVER" -p "$CHAT3_PORT" > /tmp/agent-httpd-chat3.log 2>&1 &
     CHAT3_PID=$!
+    # 100 x 0.2s = 20s ceiling, and the loop breaks on the first answer, so a
+    # fast start still costs one poll. It used to be 30 (6s), and startup with
+    # an LLM base configured measured 4.2s here because the llm-router sync
+    # (budget 10s) runs before the listener opens -- on a loaded runner the 6s
+    # window expired mid-sync, which reddened "chat PSE instance up" plus the
+    # three PSE assertions behind it: four failures out of one slow start. The
+    # window has to exceed the sync budget, or the check reports load as a bug.
     chat3_ready=0
     i=0
-    while [ "$i" -lt 30 ]; do
+    while [ "$i" -lt 100 ]; do
         curl -s -o /dev/null --max-time 1 "http://localhost:$CHAT3_PORT/" \
             && chat3_ready=1 && break
         i=$((i + 1))
@@ -884,7 +899,7 @@ if command -v python3 >/dev/null 2>&1; then
     CHAT4_PID=$!
     chat4_ready=0
     i=0
-    while [ "$i" -lt 30 ]; do
+    while [ "$i" -lt 100 ]; do
         curl -s -o /dev/null --max-time 1 "http://localhost:$CHAT4_PORT/" \
             && chat4_ready=1 && break
         i=$((i + 1))
@@ -910,7 +925,7 @@ if command -v python3 >/dev/null 2>&1; then
     CHAT5_PID=$!
     chat5_ready=0
     i=0
-    while [ "$i" -lt 30 ]; do
+    while [ "$i" -lt 100 ]; do
         curl -s -o /dev/null --max-time 1 "http://localhost:$CHAT5_PORT/" \
             && chat5_ready=1 && break
         i=$((i + 1))
@@ -943,7 +958,7 @@ if command -v python3 >/dev/null 2>&1; then
     CHAT6_PID=$!
     chat6_ready=0
     i=0
-    while [ "$i" -lt 30 ]; do
+    while [ "$i" -lt 100 ]; do
         curl -s -o /dev/null --max-time 1 "http://localhost:$CHAT6_PORT/" \
             && chat6_ready=1 && break
         i=$((i + 1))
@@ -970,7 +985,7 @@ if command -v python3 >/dev/null 2>&1; then
     CHAT7_PID=$!
     chat7_ready=0
     i=0
-    while [ "$i" -lt 30 ]; do
+    while [ "$i" -lt 100 ]; do
         curl -s -o /dev/null --max-time 1 "http://localhost:$CHAT7_PORT/" \
             && chat7_ready=1 && break
         i=$((i + 1))
@@ -1043,7 +1058,7 @@ RATE_BASE="http://localhost:$RATE_PORT"
 RATE_PID=$!
 rate_ready=0
 i=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 100 ]; do
     curl -s -o /dev/null --max-time 1 "$RATE_BASE/" && rate_ready=1 && break
     i=$((i + 1))
     sleep 0.2
@@ -1082,7 +1097,7 @@ RATE_BASE="http://localhost:$RATE_PORT"
 RATE_PID=$!
 rate_ready=0
 i=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 100 ]; do
     curl -s -o /dev/null --max-time 1 "$RATE_BASE/" && rate_ready=1 && break
     i=$((i + 1))
     sleep 0.2
@@ -1110,7 +1125,7 @@ RATE_LIMIT_TRUSTED_PROXIES=127.0.0.1 "$SERVER" -p "$RATE_XFF_PORT" -l 3 > /tmp/a
 RATE_XFF_PID=$!
 xff_ready=0
 i=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 100 ]; do
     curl -s -o /dev/null --max-time 1 "$RATE_XFF_BASE/" && xff_ready=1 && break
     i=$((i + 1)); sleep 0.2
 done
@@ -1147,7 +1162,7 @@ RATE_XFF2_BASE="http://127.0.0.1:$RATE_XFF2_PORT"
 RATE_XFF2_PID=$!
 xff2_ready=0
 i=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 100 ]; do
     curl -s -o /dev/null --max-time 1 "$RATE_XFF2_BASE/" && xff2_ready=1 && break
     i=$((i + 1)); sleep 0.2
 done
@@ -1179,7 +1194,7 @@ RATE_LIMIT_TRUSTED_PROXIES="::1" "$SERVER" -p "$RATE_XFF6_PORT" -l 3 > /tmp/agen
 RATE_XFF6_PID=$!
 xff6_ready=0
 i=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 100 ]; do
     curl -s -o /dev/null --max-time 1 "$RATE_XFF6_BASE/" && xff6_ready=1 && break
     i=$((i + 1)); sleep 0.2
 done
@@ -1247,7 +1262,7 @@ RATE_LIMIT_TRUSTED_PROXIES="127.0.0.1/abc,::1/zz,127.0.0.1/-1,10.0.0.0/99" \
 RATE_BAD_PID=$!
 bad_ready=0
 i=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 100 ]; do
     curl -s -o /dev/null --max-time 1 "$RATE_BAD_BASE/" && bad_ready=1 && break
     i=$((i + 1)); sleep 0.2
 done
@@ -1278,7 +1293,7 @@ V6_PORT=3115
 V6_PID=$!
 v6_code=000
 i=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 100 ]; do
     v6_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 "http://[::1]:$V6_PORT/health" 2>/dev/null)
     [ "$v6_code" = "200" ] && break
     i=$((i + 1)); sleep 0.2
@@ -1311,7 +1326,7 @@ rm -f /tmp/agent-httpd-v6.log
 # The limiter is opt-in: the main instance runs without -l and must never 429.
 main_429=0
 i=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 100 ]; do
     c=$(status "$BASE/")
     [ "$c" = "429" ] && main_429=$((main_429 + 1))
     i=$((i + 1))
