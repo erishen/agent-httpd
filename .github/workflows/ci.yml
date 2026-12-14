@@ -122,7 +122,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
 
       - name: Install clang (libFuzzer)
-        run: sudo apt-get update && sudo apt-get install -y clang
+        run: |
+          # The hosted image's packages.microsoft.com apt source started 403ing on 2026-12-14; nothing here uses it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* || true
+          sudo apt-get update && sudo apt-get install -y clang
 
       - name: make fuzz-http (20k runs, ASan+UBSan)
         run: make fuzz-http
@@ -161,6 +164,8 @@ jobs:
 
       - name: Install MySQL + PostgreSQL dev packages and servers
         run: |
+          # The hosted image's packages.microsoft.com apt source started 403ing on 2026-12-14; nothing here uses it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* || true
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
             mysql-server libmysqlclient-dev \

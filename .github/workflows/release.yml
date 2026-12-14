@@ -51,7 +51,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
 
       - name: Install Linux build deps
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcrypt-dev
+        run: |
+          # The hosted image's packages.microsoft.com apt source started 403ing on 2026-12-14; nothing here uses it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* || true
+          sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcrypt-dev
 
       - name: Privacy guard (byte-level patterns over HEAD)
         run: make privacycheck
@@ -98,7 +101,10 @@ jobs:
 
       - name: Install Linux build deps
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcrypt-dev
+        run: |
+          # The hosted image's packages.microsoft.com apt source started 403ing on 2026-12-14; nothing here uses it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* || true
+          sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcrypt-dev
 
       - name: Build server and static library
         run: make -j4 all lib
