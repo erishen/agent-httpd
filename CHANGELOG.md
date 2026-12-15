@@ -11,6 +11,15 @@ shipping a version nobody can look up.
 
 ## [Unreleased]
 
+### Changed
+
+- **GitHub Release 页面的正文改成 `CHANGELOG.md` 里对应那一节。** 与 lume-core /
+  lume 同一处改动：`--generate-notes` 只列 commit，而本仓的更新说明全写在
+  CHANGELOG.md 里，Release 页面只剩一行 `Full Changelog`。新增
+  `scripts/release-notes.py`（按 tag 抽小节，查不到就输出空并回退到
+  `--generate-notes`；`--prev` 给出 compare 链接的基准版本），`release.yml` 改用
+  `--notes-file`，`make check` 顺带断言最新版本标题能抽出非空正文。
+
 ### Added
 
 - **`make privacy-audit` — the history scan, with the five excused blobs

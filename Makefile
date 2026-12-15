@@ -239,6 +239,9 @@ lint:
 # HTTP/CGI/FastCGI and needs python3/node on PATH, so it is not something
 # you run reflexively after a one-line edit. CI runs both.
 check: lint
+	@ver=$$(sed -n 's/^## \[\([0-9][^]]*\)\].*/\1/p' CHANGELOG.md | head -1); \
+	  python3 scripts/release-notes.py "v$$ver" | grep -q . || \
+	  { echo "release-notes.py printed nothing for v$$ver - has the CHANGELOG heading drifted?"; exit 1; }
 
 test: all
 	@echo "Running smoke tests..."
