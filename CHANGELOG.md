@@ -11,6 +11,14 @@ shipping a version nobody can look up.
 
 ## [Unreleased]
 
+### Fixed
+
+- **发版不再可能给同一个 tag 留下两个 Release 对象。** 矩阵腿各自
+  `gh release create ... || true`，同时通过守卫时 GitHub 两个都接受（lume-core
+  v0.16.8 就多出一个空 Release）。创建移到独立 `release-init` job（仅 tag、
+  `contents: write`），腿只上传；`build` 改 `needs: [verify, release-init]` 并显式
+  `if`，PR 上仍会跑。`finalize` 增加只读断言：该 tag 的 Release 必须恰好一个。
+
 ### Changed
 
 - **GitHub Release 页面的正文改成 `CHANGELOG.md` 里对应那一节。** 与 lume-core /

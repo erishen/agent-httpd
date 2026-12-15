@@ -78,8 +78,43 @@ jobs:
             echo "release tag $GITHUB_REF_NAME does not match CHANGELOG heading $declared";
             echo "add a ## [$tag] section before cutting the tag"; exit 1; }
 
-  build:
+  # One owner for the release object. Every matrix leg used to call
+  # `gh release create ... || true`; two legs can slip past that guard at the
+  # same instant and GitHub accepts both, which is how lume-core v0.16.8 ended
+  # up with a second, asset-less release on its tag. Creation moved here so the
+  # legs only ever upload into a release that already exists.
+  release-init:
     needs: verify
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: Create the release with the CHANGELOG body
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="$RUNNER_TEMP/release-notes.md"
+          python3 scripts/release-notes.py "$GITHUB_REF_NAME" > "$notes"
+          prev="$(python3 scripts/release-notes.py --prev "$GITHUB_REF_NAME")"
+          if [ -s "$notes" ]; then
+            if [ -n "$prev" ]; then
+              printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' \
+                "$GITHUB_REPOSITORY" "$prev" "$GITHUB_REF_NAME" >> "$notes"
+            fi
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --title "$GITHUB_REF_NAME" --notes-file "$notes" 2>/dev/null || true
+          else
+            # A tag with no CHANGELOG section still gets a release.
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --title "$GITHUB_REF_NAME" --generate-notes 2>/dev/null || true
+          fi
+
+  build:
+    needs: [verify, release-init]
+    if: ${{ !cancelled() && needs.verify.result == 'success' }}
     permissions:
       contents: write
     strategy:
@@ -174,24 +209,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Release body = the CHANGELOG section for this tag. --generate-notes
-          # only lists commits, which on this repo rendered as a lone "Full
-          # Changelog" line on every release page.
-          notes="$RUNNER_TEMP/release-notes.md"
-          python3 scripts/release-notes.py "$GITHUB_REF_NAME" > "$notes"
-          prev="$(python3 scripts/release-notes.py --prev "$GITHUB_REF_NAME")"
-          if [ -s "$notes" ]; then
-            if [ -n "$prev" ]; then
-              printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' \
-                "$GITHUB_REPOSITORY" "$prev" "$GITHUB_REF_NAME" >> "$notes"
-            fi
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-              --title "$GITHUB_REF_NAME" --notes-file "$notes" 2>/dev/null || true
-          else
-            # A tag with no CHANGELOG section still gets a release.
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-              --title "$GITHUB_REF_NAME" --generate-notes 2>/dev/null || true
-          fi
+          # The release object is created once by release-init; every leg only
+          # uploads into it. --clobber keeps a re-run idempotent.
           gh release upload "$GITHUB_REF_NAME" \
             "dist/${{ matrix.asset }}.tar.gz" "dist/${{ matrix.asset }}.sha256" \
             --repo "$GITHUB_REPOSITORY" --clobber
@@ -216,6 +235,20 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: "Assert exactly one release object for the tag"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          count=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                    --jq "[.[] | select(.tag_name == \"$GITHUB_REF_NAME\")] | length")
+          echo "releases on $GITHUB_REF_NAME: $count"
+          if [ "$count" != "1" ]; then
+            echo "expected exactly one release for $GITHUB_REF_NAME, found $count"
+            echo "a duplicate means two matrix legs both created it; remove the"
+            echo "extra one: gh api -X DELETE repos/$GITHUB_REPOSITORY/releases/<id>"
+            exit 1
+          fi
       - name: "Verify the complete release asset set"
         env:
           GH_TOKEN: ${{ github.token }}
