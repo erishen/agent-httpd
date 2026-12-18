@@ -77,7 +77,11 @@ check() {
         # code 2" and the one line naming the failed check sat in a log nobody
         # could fetch. `::error::` turns each failure into an annotation, which
         # the checks API serves without auth. Gated so local runs stay clean.
-        if [ -n "$GITHUB_ACTIONS" ]; then
+        # The ${VAR:-} form matters: `set -u` at the top of this script made an
+        # unset GITHUB_ACTIONS abort the ENTIRE run on the first failing check,
+        # hiding every check after it - exactly when a local run most needs to
+        # see the rest of the failures.
+        if [ -n "${GITHUB_ACTIONS:-}" ]; then
             echo "::error title=FAIL::${desc} (expected=${expected} actual=${actual})"
         fi
     fi
@@ -1346,6 +1350,24 @@ for lang in go ruby rust java php; do
             go|rust)
                 if [ "$(uname -s)" != "Darwin" ]; then
                     echo "SKIP: $lang CGI ($marker dev-built Mach-O, not runnable on $(uname -s))"
+                    continue
+                fi
+                ;;
+            ruby|java|php)
+                # "runs wherever its interpreter exists" only holds if the
+                # interpreter exists: on a dev box without php-cgi the wrapper
+                # answers 500 and the leg reported "PHP CGI GET expected=1
+                # actual=0", which reads like a server regression. The CI
+                # image has all three, so skipping does not lose coverage
+                # there - it only stops a missing local runtime from turning
+                # the suite red.
+                case "$lang" in
+                    ruby) interp=ruby ;;
+                    java) interp=java ;;
+                    php)  interp=php-cgi ;;
+                esac
+                if ! command -v "$interp" >/dev/null 2>&1; then
+                    echo "SKIP: $lang CGI ($marker: no $interp on PATH)"
                     continue
                 fi
                 ;;
