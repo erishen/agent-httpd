@@ -11,6 +11,8 @@ shipping a version nobody can look up.
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-18
+
 ### Fixed
 
 - **发版不再可能给同一个 tag 留下两个 Release 对象。** 矩阵腿各自
