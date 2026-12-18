@@ -82,6 +82,7 @@ BUILD_DIR = build
 SRCS = src/core/main.c src/core/framework.c src/core/event.c src/core/worker.c src/core/router.c \
        src/core/metrics.c src/core/minijson.c src/core/util.c \
        src/http/http.c src/http/cors.c src/http/http_parse.c src/http/http_resp.c src/http/http_log.c \
+       src/http/body_tail.c \
        src/http/http_route.c src/http/static.c src/http/chatio.c src/http/http_chunk.c \
        src/http/stdio_serve.c \
        src/cgi/cgi.c src/cgi/fastcgi.c src/cgi/vite.c \
@@ -268,6 +269,9 @@ test-unit: all
 	$(CC) $(CFLAGS) $(SAN_FLAGS) tests/test_resp_headers.c \
 	    src/http/http_resp.c -o tests/t_resp
 	./tests/t_resp
+	$(CC) $(CFLAGS) $(SAN_FLAGS) -pthread tests/test_body_tail.c \
+	    src/http/http_resp.c src/http/body_tail.c -o tests/t_bodytail
+	./tests/t_bodytail
 	$(CC) $(CFLAGS) $(SAN_FLAGS) tests/test_sqlite_guard.c \
 	    src/agent/sqlite_tool.c src/agent/pii_crypt.c src/core/minijson.c \
 	    -o tests/t_guard -lsqlite3

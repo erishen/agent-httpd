@@ -411,6 +411,15 @@ int is_react_reserved_path(const char *path);
  * keep_alive selects the Connection header value (1 = keep-alive). */
 int build_response(const HttpResponse *response, int head_only, int keep_alive, char *raw_response, int *response_len);
 
+/* Send the part of a dynamic body that build_response() could not copy into
+ * the caller's MAX_RESPONSE_SIZE buffer, starting at `from`. Content-Length
+ * already promised the whole body, so a short return means the peer stalled
+ * and the caller must close the connection rather than keep it alive.
+ * wait_ms <= 0: blocking socket (worker thread); wait_ms > 0: non-blocking
+ * socket, wait up to wait_ms for room on EAGAIN (event loop). */
+size_t stream_body_tail(int client_fd, const char *body, size_t body_length,
+                        size_t from, int wait_ms);
+
 /* Serve one accepted client connection to completion (keep-alive loop).
  * Closes client_fd before returning. */
 void handle_client(int client_fd, const struct sockaddr *client_addr,
