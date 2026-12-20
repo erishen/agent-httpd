@@ -10,6 +10,8 @@
 #include <string.h>
 #include <strings.h>
 #include <ctype.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 #include "internal.h"
 #include "httpd.h"
@@ -363,6 +365,280 @@ static void handle_login(HttpRequest *request, HttpResponse *response) {
     render_login_page(response, "", back);
 }
 
+/* ---- /evidence (read-only Verified Execution audit trail) ----
+ *
+ * A read-only JSON endpoint over a directory of execution-evidence records
+ * produced by the lume-verified-exec pipeline (evidence/<run_id>.json).
+ * It exists so the Agent Runtime can surface the Verified Execution chain:
+ *
+ *   GET /evidence          -> index of records (newest first)
+ *   GET /evidence/<run_id> -> the full record, served verbatim (it is JSON)
+ *
+ * The directory is opt-in via LUME_EVIDENCE_DIR; unset disables the endpoint
+ * (the index answers configured:false) so the server never hard-depends on a
+ * demo tree that may not be mounted in a container. Read-only GET/HEAD only,
+ * behind the same rate-limit/auth gates as /metrics.
+ *
+ * Security: run_id comes from a URL segment and is used to build a file path,
+ * so it is validated as a single safe filename component (no '/', no '\', no
+ * "..") and only "<run_id>.json" inside the configured directory is ever
+ * opened. This is an audit endpoint, not a file server: no subdirectories, no
+ * traversal, no arbitrary extension.
+ */
+#define EVIDENCE_DIR_MAX 4096
+#define EVIDENCE_RUN_ID_MAX 128
+#define EVIDENCE_INDEX_MAX_RUNS 128
+#define EVIDENCE_INDEX_BUF 65536
+#define EVIDENCE_RECORD_MAX (1u << 20) /* 1 MiB per record; larger = refused */
+
+static char g_evidence_dir[EVIDENCE_DIR_MAX] = "";
+static int g_evidence_dir_loaded = 0;
+
+/* Lazy-load LUME_EVIDENCE_DIR once (same pattern as load_login_template).
+ * Trailing '/' is stripped so the path join is a single sprintf. */
+static const char *evidence_dir(void) {
+    if (!g_evidence_dir_loaded) {
+        g_evidence_dir_loaded = 1;
+        const char *e = getenv("LUME_EVIDENCE_DIR");
+        if (e && e[0]) {
+            snprintf(g_evidence_dir, sizeof g_evidence_dir, "%s", e);
+            size_t n = strlen(g_evidence_dir);
+            while (n > 1 && g_evidence_dir[n - 1] == '/')
+                g_evidence_dir[--n] = '\0';
+        }
+    }
+    return g_evidence_dir[0] ? g_evidence_dir : NULL;
+}
+
+/* GET /evidence or /evidence?query... exactly. */
+static int is_evidence_index_path(const char *path) {
+    return strncmp(path, "/evidence", 9) == 0 &&
+           (path[9] == '\0' || path[9] == '?');
+}
+
+/* GET /evidence/<run_id>. Fills run_id only for a well-formed, safe name:
+ * one path segment of [A-Za-z0-9._-], no traversal. */
+static int evidence_run_path(const char *path, char *run_id, size_t run_id_sz) {
+    if (strncmp(path, "/evidence/", 10) != 0) return 0;
+    const char *seg = path + 10;
+    const char *end = strchr(seg, '?');
+    size_t n = end ? (size_t)(end - seg) : strlen(seg);
+    if (n == 0 || n >= run_id_sz) return 0;
+    if (seg[n - 1] == '/') return 0; /* not a single segment */
+    if (strstr(seg, "..")) return 0; /* traversal outright */
+    for (size_t i = 0; i < n; i++) {
+        char c = seg[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'))
+            return 0;
+    }
+    memcpy(run_id, seg, n);
+    run_id[n] = '\0';
+    return 1;
+}
+
+/* JSON-escape a string into out. run_id is already restricted to safe chars,
+ * so this is defensive; it also keeps the index valid if names ever widen. */
+static void json_escape(const char *s, char *out, size_t out_sz) {
+    size_t o = 0;
+    for (size_t i = 0; s[i] && o + 2 < out_sz; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+        case '"':  out[o++] = '\\'; out[o++] = '"'; break;
+        case '\\': out[o++] = '\\'; out[o++] = '\\'; break;
+        case '\n': out[o++] = '\\'; out[o++] = 'n'; break;
+        case '\r': out[o++] = '\\'; out[o++] = 'r'; break;
+        case '\t': out[o++] = '\\'; out[o++] = 't'; break;
+        default:
+            if (c < 0x20) {
+                out[o++] = '\\'; out[o++] = 'u'; out[o++] = '0'; out[o++] = '0';
+                out[o++] = "0123456789abcdef"[(c >> 4) & 0xf];
+                out[o++] = "0123456789abcdef"[c & 0xf];
+            } else {
+                out[o++] = (char)c;
+            }
+        }
+    }
+    out[o] = '\0';
+}
+
+static void evidence_set_json(HttpResponse *response, int status,
+                              const char *status_text, const char *body) {
+    response->status_code = status;
+    snprintf(response->status_text, sizeof response->status_text, "%s",
+             status_text);
+    strcpy(response->content_type, "application/json");
+    response->body = strdup(body);
+    response->body_length = response->body ? (int)strlen(body) : 0;
+}
+
+static void handle_evidence_index(HttpResponse *response) {
+    const char *dir = evidence_dir();
+    if (!dir) {
+        evidence_set_json(response, 200, "OK",
+            "{\"schema\":\"lume-evidence-index/1\",\"configured\":false,"
+            "\"detail\":\"LUME_EVIDENCE_DIR is unset\",\"records\":[]}\n");
+        return;
+    }
+    /* Escape once: the directory is operator-supplied, so it can legally hold
+     * a quote or a backslash and the index must stay parseable when it does. */
+    char esc_dir[EVIDENCE_DIR_MAX * 6 + 8];
+    json_escape(dir, esc_dir, sizeof esc_dir);
+    DIR *d = opendir(dir);
+    if (!d) {
+        /* configured but the directory is absent: answer an empty index so a
+         * client always gets the stable shape, never a 500. */
+        char body[EVIDENCE_INDEX_BUF];
+        snprintf(body, sizeof body,
+            "{\"schema\":\"lume-evidence-index/1\",\"configured\":true,"
+            "\"dir\":\"%s\",\"records\":[]}\n", esc_dir);
+        evidence_set_json(response, 200, "OK", body);
+        return;
+    }
+    /* Collect *.json direct children (no recursion). */
+    char names[EVIDENCE_INDEX_MAX_RUNS][EVIDENCE_RUN_ID_MAX + 8];
+    int count = 0;
+    struct dirent *de;
+    while (count < EVIDENCE_INDEX_MAX_RUNS && (de = readdir(d)) != NULL) {
+        size_t nl = strlen(de->d_name);
+        if (nl < 6 || strcmp(de->d_name + nl - 5, ".json") != 0) continue;
+        if (strchr(de->d_name, '/') || strstr(de->d_name, "..")) continue;
+        snprintf(names[count], sizeof names[count], "%s", de->d_name);
+        count++;
+    }
+    closedir(d);
+    /* Newest first: run_ids carry a run-YYYYMMDD-HHMMSS prefix, so name order
+     * descending is time order descending. */
+    for (int i = 1; i < count; i++) {
+        char tmp[EVIDENCE_RUN_ID_MAX + 8];
+        snprintf(tmp, sizeof tmp, "%s", names[i]);
+        int j = i - 1;
+        while (j >= 0 && strcmp(names[j], tmp) < 0) {
+            snprintf(names[j + 1], sizeof names[j + 1], "%s", names[j]);
+            j--;
+        }
+        snprintf(names[j + 1], sizeof names[j + 1], "%s", tmp);
+    }
+    char *buf = malloc(EVIDENCE_INDEX_BUF);
+    if (!buf) {
+        evidence_set_json(response, 500, "Internal Server Error",
+            "{\"schema\":\"lume-evidence-index/1\",\"configured\":true,\"error\":\"out of memory\"}\n");
+        return;
+    }
+    size_t off = 0;
+    int n = snprintf(buf + off, EVIDENCE_INDEX_BUF - off,
+        "{\"schema\":\"lume-evidence-index/1\",\"configured\":true,"
+        "\"dir\":\"%s\",\"records\":[", esc_dir);
+    if (n < 0 || (size_t)n >= EVIDENCE_INDEX_BUF - off) off = EVIDENCE_INDEX_BUF - 1;
+    else off += (size_t)n;
+    for (int i = 0; i < count && off + 4 < EVIDENCE_INDEX_BUF; i++) {
+        /* Advertise the id without the .json suffix: it is what
+         * GET /evidence/<run_id> accepts, so a client can round-trip an index
+         * entry straight back into a single-record fetch. */
+        char bare[EVIDENCE_RUN_ID_MAX + 1];
+        size_t nl = strlen(names[i]);
+        if (nl > 5 && strcmp(names[i] + nl - 5, ".json") == 0) nl -= 5;
+        if (nl >= sizeof bare) nl = sizeof bare - 1;
+        memcpy(bare, names[i], nl);
+        bare[nl] = '\0';
+        char esc[EVIDENCE_RUN_ID_MAX * 6 + 8];
+        json_escape(bare, esc, sizeof esc);
+        char path[EVIDENCE_DIR_MAX + 80];
+        struct stat st;
+        long mtime = 0;
+        long size = 0;
+        snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+        if (stat(path, &st) == 0) {
+            mtime = (long)st.st_mtime;
+            size = (long)st.st_size;
+        }
+        int w = snprintf(buf + off, EVIDENCE_INDEX_BUF - off,
+            "%s{\"run_id\":\"%s\",\"mtime\":%ld,\"size\":%ld}",
+            i ? "," : "", esc, mtime, size);
+        if (w < 0 || (size_t)w >= EVIDENCE_INDEX_BUF - off) break;
+        off += (size_t)w;
+    }
+    if (off + 4 < EVIDENCE_INDEX_BUF) {
+        off += (size_t)snprintf(buf + off, EVIDENCE_INDEX_BUF - off,
+            "],\"verify\":\"lume-verified-exec scripts/verify-chain.sh\"}\n");
+    } else {
+        buf[EVIDENCE_INDEX_BUF - 1] = '\0';
+    }
+    response->status_code = 200;
+    strcpy(response->status_text, "OK");
+    strcpy(response->content_type, "application/json");
+    response->body = buf;
+    response->body_length = (int)off;
+}
+
+static void handle_evidence_run(const char *run_id, HttpResponse *response) {
+    const char *dir = evidence_dir();
+    if (!dir) {
+        evidence_set_json(response, 404, "Not Found",
+            "{\"schema\":\"lume-execution-evidence/1\",\"error\":\"LUME_EVIDENCE_DIR is unset\"}\n");
+        return;
+    }
+    /* Re-validate: run_id must be a single safe component (defensive). */
+    for (const char *p = run_id; *p; p++) {
+        char c = *p;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')) {
+            evidence_set_json(response, 400, "Bad Request",
+                "{\"schema\":\"lume-execution-evidence/1\",\"error\":\"bad run_id\"}\n");
+            return;
+        }
+    }
+    if (strstr(run_id, "..")) {
+        evidence_set_json(response, 400, "Bad Request",
+            "{\"schema\":\"lume-execution-evidence/1\",\"error\":\"bad run_id\"}\n");
+        return;
+    }
+    char path[EVIDENCE_DIR_MAX + 80];
+    int pw = snprintf(path, sizeof path, "%s/%s.json", dir, run_id);
+    if (pw < 0 || (size_t)pw >= sizeof path) {
+        /* A silently truncated path would open some other file (or fail to) -
+         * refuse instead of guessing. */
+        evidence_set_json(response, 400, "Bad Request",
+            "{\"schema\":\"lume-execution-evidence/1\",\"error\":\"path too long\"}\n");
+        return;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        evidence_set_json(response, 404, "Not Found",
+            "{\"schema\":\"lume-execution-evidence/1\",\"error\":\"no such record\"}\n");
+        return;
+    }
+    if (fseek(f, 0, SEEK_END) != 0 || (long)ftell(f) < 0) {
+        fclose(f);
+        evidence_set_json(response, 500, "Internal Server Error",
+            "{\"schema\":\"lume-execution-evidence/1\",\"error\":\"read failed\"}\n");
+        return;
+    }
+    long n = ftell(f);
+    rewind(f);
+    if ((size_t)n > EVIDENCE_RECORD_MAX || n == 0) {
+        fclose(f);
+        evidence_set_json(response, 404, "Not Found",
+            "{\"schema\":\"lume-execution-evidence/1\",\"error\":\"record missing or too large\"}\n");
+        return;
+    }
+    char *body = malloc((size_t)n + 1);
+    if (!body) {
+        fclose(f);
+        evidence_set_json(response, 500, "Internal Server Error",
+            "{\"schema\":\"lume-execution-evidence/1\",\"error\":\"out of memory\"}\n");
+        return;
+    }
+    size_t got = fread(body, 1, (size_t)n, f);
+    fclose(f);
+    body[got] = '\0';
+    response->status_code = 200;
+    strcpy(response->status_text, "OK");
+    strcpy(response->content_type, "application/json");
+    response->body = body;
+    response->body_length = (int)got;
+}
+
 int process_request(HttpRequest *request, HttpResponse *response, int client_fd) {
     /* Liveness probe for load balancers / uptime checks: fixed tiny 200.
      * Sits behind the rate-limit and auth gates in handle_client, so an
@@ -474,6 +750,23 @@ int process_request(HttpRequest *request, HttpResponse *response, int client_fd)
             response->body_length = 0;
         }
         return 0;
+    }
+
+    /* /evidence: read-only Verified Execution audit trail over the configured
+     * LUME_EVIDENCE_DIR. GET/HEAD only (read methods); a writer method falls
+     * through to the same-origin gate then the 405 method dispatch below,
+     * which is the correct answer for a read-only endpoint. */
+    if (strcmp(request->method, "GET") == 0 ||
+        strcmp(request->method, "HEAD") == 0) {
+        char run_id[EVIDENCE_RUN_ID_MAX];
+        if (is_evidence_index_path(request->path)) {
+            handle_evidence_index(response);
+            return 0;
+        }
+        if (evidence_run_path(request->path, run_id, sizeof run_id)) {
+            handle_evidence_run(run_id, response);
+            return 0;
+        }
     }
 
     /* Same-origin gate (CSRF): every state-changing verb must be same-origin.

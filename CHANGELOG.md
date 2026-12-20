@@ -11,6 +11,22 @@ shipping a version nobody can look up.
 
 ## [Unreleased]
 
+### Added
+
+- **`/evidence` read-only audit endpoint** (Verified Execution). Surfaces the
+  lume-verified-exec execution-evidence chain over HTTP:
+  `GET /evidence` lists records (newest first), `GET /evidence/<run_id>` serves
+  the full JSON record. The directory is opt-in via `LUME_EVIDENCE_DIR`; unset
+  answers `configured:false` so the server never hard-depends on a mounted demo
+  tree. GET/HEAD only (writer methods 405), behind the same rate-limit/auth
+  gates as `/metrics`. `run_id` is validated as a single safe filename
+  component (`[A-Za-z0-9._-]`, no `..`, no `/`) — an audit endpoint, not a file
+  server, so there is no path traversal and no subdirectory recursion.
+  Index entries advertise the `run_id` without the `.json` suffix, so an entry
+  pasted straight back into `GET /evidence/<run_id>` resolves; `dir` and the
+  names go through the JSON escaper, and an over-long path is refused instead
+  of silently truncated.
+
 ## [0.13.2] - 2026-12-18
 
 ### Fixed
