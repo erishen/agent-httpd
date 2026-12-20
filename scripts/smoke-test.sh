@@ -1432,6 +1432,12 @@ for lang in go ruby rust java php; do
                 fi
                 ;;
         esac
+        # Pay the first-exec cost once, exactly as the zz-* CGI cases below do.
+        # The java entry is a JVM boot: on a loaded Ubuntu runner it crossed
+        # CGI_TIMEOUT_SECONDS (3s) on its very first exec, so the GET answered
+        # 504 and the assertion read "expected=1 actual=0" while the POST right
+        # after it passed - a cold page cache, not a handler bug.
+        warm_cgi "$BASE/cgi-bin/$lang.cgi"
         got=$(curl -s "$BASE/cgi-bin/$lang.cgi?name=t&msg=langtest" \
             | grep -c "<h1>$marker</h1>")
         check "$lang CGI GET ($marker)" "1" "$got"
