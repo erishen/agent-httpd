@@ -11,6 +11,17 @@ shipping a version nobody can look up.
 
 ## [Unreleased]
 
+### Fixed
+
+- **过 128 条时保留的是最新的 128 条，不再是目录碰巧先返回的 128 条。**
+  旧实现先按 readdir 顺序填满表、再排序，于是"选谁"也依赖目录顺序：APFS / ext4
+  这种哈希目录下，审计链会丢掉最新的 run、留着最旧的。现在边读边按名字降序插入
+  （`run-YYYYMMDD-HHMMSS` 前缀让名字序等于时间序），满表时只有比表内最小名更新
+  的记录才挤掉它，仍是 O(N×128) 的定长表。冒烟新增 4 条断言：200 条记录必须
+  `truncated:true` + 128 条 + 首条 `run-2026-199` + 末条 `run-2026-072`；
+  换回旧选择逻辑实测首条变成 `run-2026-198`、末条 `run-2026-000`，即新断言
+  确实能抓住这个缺陷。
+
 ### Added
 
 - **`/evidence` read-only audit endpoint** (Verified Execution). Surfaces the

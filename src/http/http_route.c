@@ -506,43 +506,41 @@ static void handle_evidence_index(HttpResponse *response) {
         evidence_set_json(response, 200, "OK", body);
         return;
     }
-    /* Collect *.json direct children (no recursion). */
+    /* Collect *.json direct children (no recursion), keeping the NEWEST
+     * EVIDENCE_INDEX_MAX_RUNS names. run_ids carry a run-YYYYMMDD-HHMMSS prefix,
+     * so name order descending is time order descending.
+     *
+     * The first version filled the table with whatever readdir returned first
+     * and only sorted afterwards, which meant that past 128 records the
+     * selection - not just the ordering - depended on directory order: on a
+     * hashed directory (APFS, ext4) the audit trail could drop the newest runs
+     * and keep the oldest. Insert in place instead, so a full table always
+     * holds the newest 128 and evicting is a name comparison. */
     char names[EVIDENCE_INDEX_MAX_RUNS][EVIDENCE_RUN_ID_MAX + 8];
     int count = 0;
+    int truncated = 0;
     struct dirent *de;
-    while (count < EVIDENCE_INDEX_MAX_RUNS && (de = readdir(d)) != NULL) {
+    while ((de = readdir(d)) != NULL) {
         size_t nl = strlen(de->d_name);
         if (nl < 6 || strcmp(de->d_name + nl - 5, ".json") != 0) continue;
         if (strchr(de->d_name, '/') || strstr(de->d_name, "..")) continue;
-        snprintf(names[count], sizeof names[count], "%s", de->d_name);
-        count++;
-    }
-    /* A full table may mean "exactly 128" or "more than we collect". Say which:
-     * a silently short index reads as a complete audit trail, which is the one
-     * thing an audit endpoint must never do. */
-    int truncated = 0;
-    if (count == EVIDENCE_INDEX_MAX_RUNS) {
-        while ((de = readdir(d)) != NULL) {
-            size_t nl = strlen(de->d_name);
-            if (nl < 6 || strcmp(de->d_name + nl - 5, ".json") != 0) continue;
-            if (strchr(de->d_name, '/') || strstr(de->d_name, "..")) continue;
+        if (nl >= sizeof names[0]) continue; /* longer than a run_id can be */
+        if (count == EVIDENCE_INDEX_MAX_RUNS) {
+            /* Full: more records exist than the table holds, and only a name
+             * that beats the smallest kept one displaces anything. */
             truncated = 1;
-            break;
+            if (strcmp(de->d_name, names[count - 1]) <= 0) continue;
+            count--;
         }
-    }
-    closedir(d);
-    /* Newest first: run_ids carry a run-YYYYMMDD-HHMMSS prefix, so name order
-     * descending is time order descending. */
-    for (int i = 1; i < count; i++) {
-        char tmp[EVIDENCE_RUN_ID_MAX + 8];
-        snprintf(tmp, sizeof tmp, "%s", names[i]);
-        int j = i - 1;
-        while (j >= 0 && strcmp(names[j], tmp) < 0) {
-            snprintf(names[j + 1], sizeof names[j + 1], "%s", names[j]);
+        int j = count - 1;
+        while (j >= 0 && strcmp(names[j], de->d_name) < 0) {
+            snprintf(names[j + 1], sizeof names[0], "%s", names[j]);
             j--;
         }
-        snprintf(names[j + 1], sizeof names[j + 1], "%s", tmp);
+        snprintf(names[j + 1], sizeof names[0], "%s", de->d_name);
+        count++;
     }
+    closedir(d);
     char *buf = malloc(EVIDENCE_INDEX_BUF);
     if (!buf) {
         evidence_set_json(response, 500, "Internal Server Error",

@@ -180,6 +180,41 @@ ev2=$(curl -s "http://localhost:${EV2_PORT}/evidence")
 check "evidence unset-dir configured:false" "1" "$(echo "$ev2" | grep -c '"configured":false')"
 kill "$EV2_PID" 2>/dev/null
 
+# /evidence past the 128-record table. Two things have to hold, and the second
+# one used to be an accident of directory order: the index must say it is
+# truncated, and the 128 it keeps must be the NEWEST ones. 200 records with
+# sortable names make both halves checkable - selection that starts from
+# readdir order instead of the newest names lands its smallest id far below the
+# run-2026-072 boundary asserted here.
+EV_BIG="$(mktemp -d /tmp/agent-httpd-evbig.XXXXXX)"
+i=0
+while [ "$i" -lt 200 ]; do
+    seq=$(printf '%03d' "$i")
+    printf '{"schema":"lume-execution-evidence/1","run_id":"run-2026-%s"}\n' "$seq" \
+        > "$EV_BIG/run-2026-$seq.json"
+    i=$((i + 1))
+done
+EV3_PORT=$((PORT + 2))
+LUME_EVIDENCE_DIR="$EV_BIG" "$SERVER" -p "$EV3_PORT" > "$LOG.ev3" 2>&1 &
+EV3_PID=$!
+i=0
+while [ "$i" -lt 50 ]; do
+    if curl -s -o /dev/null --max-time 0.3 "http://localhost:${EV3_PORT}/" 2>/dev/null; then
+        break
+    fi
+    i=$((i + 1))
+    sleep 0.1
+done
+ev3=$(curl -s "http://localhost:${EV3_PORT}/evidence")
+check "evidence index truncated past 128" "1" "$(echo "$ev3" | grep -c '"truncated":true')"
+check "evidence index caps at 128 records" "128" "$(echo "$ev3" | grep -o '"run_id":' | wc -l | tr -d ' ')"
+check "evidence index keeps the newest run first" "run-2026-199" \
+    "$(echo "$ev3" | grep -o '"run_id":"[^"]*"' | head -1 | sed 's/.*:"//;s/"//')"
+check "evidence index keeps exactly the newest 128" "run-2026-072" \
+    "$(echo "$ev3" | grep -o '"run_id":"[^"]*"' | tail -1 | sed 's/.*:"//;s/"//')"
+kill "$EV3_PID" 2>/dev/null
+rm -rf "$EV_BIG"
+
 # Pay the first-exec cost of a CGI once, discarding the result, before
 # anything asserts on it.
 #
