@@ -56,6 +56,8 @@ restore_mcp() {
     # files now, so anything left behind shows up in `git status` after every
     # `make test`. Glob rather than list them, so a new fixture is covered.
     rm -f cgi-bin/zz-*-test.cgi
+    # /evidence fixture dir (created before the server starts) must not leak.
+    rm -rf "${EV_DIR:-}"
 }
 trap restore_mcp EXIT INT TERM
 
@@ -93,6 +95,30 @@ rm -f "$FCGI_SOCK"
 rm -f "$REACT_SOCK"
 sleep 0.5
 
+# /evidence fixture: point the (single, long-lived) smoke instance at a scratch
+# evidence directory holding one record, so the audit endpoint's enabled-path,
+# record-fetch and security behaviour can be asserted. The unset-dir case
+# (configured:false) is covered by a short-lived second instance further down.
+EV_DIR="$(mktemp -d /tmp/agent-httpd-ev.XXXXXX)"
+mkdir -p "$EV_DIR"
+cat > "$EV_DIR/run-20000101-000000-test.json" <<'EOF'
+{
+  "schema": "lume-execution-evidence/1",
+  "run_id": "run-20000101-000000-test",
+  "chain": {
+    "source_sha256": "1111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "build_manifest_sha256": "2222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "gate_verdict": "pass",
+    "execution_run_id": "run-20000101-000000-test"
+  },
+  "build": {"manifest_sha256": "2222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "program_sha256": "1111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "gate_verdict": "pass"},
+  "output": {"exit": 0, "stdout_sha256": "3333cccccccccccccccccccccccccccccccccccccc"}
+}
+EOF
+export LUME_EVIDENCE_DIR="$EV_DIR"
+
 "$SERVER" -p "$PORT" -F "$FCGI_SOCK" $REACT_ARGS > "$LOG" 2>&1 &
 PID=$!
 
@@ -119,6 +145,40 @@ if [ "$ready" -ne 1 ]; then
 fi
 
 status() { curl -s -o /dev/null -w "%{http_code}" "$@"; }
+
+# /evidence (read-only Verified Execution audit endpoint): enabled path on the
+# long-lived instance (LUME_EVIDENCE_DIR set to EV_DIR above). GET/HEAD only,
+# single safe run_id, no traversal.
+ev_index=$(curl -s "$BASE/evidence")
+check "evidence index 200" "200" "$(status "$BASE/evidence")"
+check "evidence index lists fixture" "1" "$(echo "$ev_index" | grep -c 'run-20000101-000000-test')"
+check "evidence index configured:true" "1" "$(echo "$ev_index" | grep -c '"configured":true')"
+ev_rec=$(curl -s "$BASE/evidence/run-20000101-000000-test")
+check "evidence record 200" "200" "$(status "$BASE/evidence/run-20000101-000000-test")"
+check "evidence record has chain link" "1" "$(echo "$ev_rec" | grep -c '"chain"')"
+check "evidence unknown record 404" "404" "$(status "$BASE/evidence/nope-123")"
+check "evidence POST 405" "405" "$(curl -s -X POST -o /dev/null -w '%{http_code}' "$BASE/evidence")"
+check "evidence HEAD 200" "200" "$(curl -s -I -o /dev/null -w '%{http_code}' "$BASE/evidence")"
+check "evidence traversal refused" "404" "$(curl -s --path-as-is -o /dev/null -w '%{http_code}' "$BASE/evidence/..%2f..%2fetc%2fpasswd")"
+
+# /evidence with LUME_EVIDENCE_DIR unset: answers configured:false (the server
+# never hard-depends on a demo tree). A short-lived second instance keeps the
+# main one untouched; PORT+1 is free by construction (the suite owns PORT).
+unset LUME_EVIDENCE_DIR
+EV2_PORT=$((PORT + 1))
+"$SERVER" -p "$EV2_PORT" > "$LOG.ev2" 2>&1 &
+EV2_PID=$!
+i=0
+while [ "$i" -lt 50 ]; do
+    if curl -s -o /dev/null --max-time 0.3 "http://localhost:${EV2_PORT}/" 2>/dev/null; then
+        break
+    fi
+    i=$((i + 1))
+    sleep 0.1
+done
+ev2=$(curl -s "http://localhost:${EV2_PORT}/evidence")
+check "evidence unset-dir configured:false" "1" "$(echo "$ev2" | grep -c '"configured":false')"
+kill "$EV2_PID" 2>/dev/null
 
 # Pay the first-exec cost of a CGI once, discarding the result, before
 # anything asserts on it.
