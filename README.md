@@ -135,6 +135,14 @@ fast & slow paths / agent stack / security depth) see the
   workers (same pattern as the rate-limit table), increments are
   `__atomic_fetch_add` (lock-free on the fast path), and the endpoint is
   answered inline — scrapes never stall behind a hung chat
+- **/evidence read-only audit endpoint (opt-in)**: `GET /evidence` lists a
+  Verified Execution evidence directory newest first; `GET /evidence/<run_id>`
+  returns one record verbatim (1 MiB cap). Off unless `LUME_EVIDENCE_DIR` is
+  set — unset answers `configured:false` instead of erroring. GET/HEAD only,
+  inside the same rate-limit/auth gates as `/metrics`; `run_id` must be a
+  single `[A-Za-z0-9._-]` component (no `/`, no `..`), the index reports
+  `"truncated":true` past its 128-record cap rather than looking complete, and
+  it echoes the mount's leaf name rather than the absolute path
 - **431 Request Header Fields Too Large**: headers beyond the 64KB buffer get
   a 431 and a close (previously a generic 400)
 - **gzip pre-compressed negotiation**: when a `.gz` sibling exists, clients

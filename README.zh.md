@@ -38,6 +38,7 @@ MCP / 技能 / 记忆 / ReAct / PSE）。
 - **优雅停机 (排水)**: SIGTERM 后 worker 先完成手头连接再退出 (keep-alive 循环见停机标志即关连接), 父进程排水最多 5 秒后强杀兼底 —— 重启不再把进行中的请求拦腰砍断
 - **/health 探活端点**: 固定返回 `ok` (位于限流/认证门禁之内), 负载均衡和监控不用再猜 `GET /`
 - **/metrics 可观测端点**: Prometheus 文本格式快照——快/慢路径分流计数、状态码分类、worker 池水位、agent 并发槽占用与上限、上游重试次数、CGI 超时/断开、运行时长; 计数表在 `MAP_SHARED` 共享内存 (master 与 worker 同表, 与限流表同模式), 增量走 `__atomic_fetch_add` 快路径零锁; 端点由快路径直答, chat 挂起时抓取不阻塞
+- **/evidence 只读审计端点 (按需开启)**: `GET /evidence` 按时间倒序列出 Verified Execution 证据目录; `GET /evidence/<run_id>` 原样返回单条记录 (上限 1 MiB)。未设置 `LUME_EVIDENCE_DIR` 时端点关闭并答 `configured:false` (不报错); 仅 GET/HEAD, 与 `/metrics` 同一条限流/鉴权闸门之后; `run_id` 必须是单段 `[A-Za-z0-9._-]` (禁 `/` 与 `..`), 索引超过 128 条上限时报 `"truncated":true` 而不是假装完整, 且只回挂载点叶子名, 不回绝对路径
 - **431 Request Header Fields Too Large**: 请求头超出 64KB 缓冲时回 431 并断连 (此前落到笼统的 400)
 - **gzip 预压缩协商**: 静态文件旁存在 `.gz` 时, 客户端带 `Accept-Encoding: gzip` 自动下发压缩版 (`Content-Encoding: gzip`, MIME 保持原扩展名); 按 RFC 7231 解析 q 值 (`gzip;q=0` 拒绝, 显式 `*` 通配接受, deflate-only 不误发); 构建时用 `gzip -9` 预压缩 client bundle。浏览器**总**带 gzip, 所以表亲才是它真正执行的那份 —— 镜像里这份必须来自生成明文 bundle 的同一个构建阶段 (`.dockerignore` 挡住随 `COPY www/` 混进来的旧表亲); `make test-container` 比对解压后的**字节**而不只是长度
 - **CGI 响应头 (RFC 3875)**: 脚本输出的 `Location:` 转为 302 重定向 (本地/绝对 URL 均可, 响应头透传), `Status:` 覆盖响应状态行 (如 `Status: 418 I am a teapot`), `Content-Type` 照旧透传
