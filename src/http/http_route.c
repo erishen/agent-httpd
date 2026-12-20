@@ -387,7 +387,7 @@ static void handle_login(HttpRequest *request, HttpResponse *response) {
  */
 #define EVIDENCE_DIR_MAX 4096
 #define EVIDENCE_RUN_ID_MAX 128
-#define EVIDENCE_INDEX_MAX_RUNS 128
+#define EVIDENCE_INDEX_MAX_RUNS 128 /* listing cap; a full table sets truncated */
 #define EVIDENCE_INDEX_BUF 65536
 #define EVIDENCE_RECORD_MAX (1u << 20) /* 1 MiB per record; larger = refused */
 
@@ -480,10 +480,21 @@ static void handle_evidence_index(HttpResponse *response) {
             "\"detail\":\"LUME_EVIDENCE_DIR is unset\",\"records\":[]}\n");
         return;
     }
-    /* Escape once: the directory is operator-supplied, so it can legally hold
-     * a quote or a backslash and the index must stay parseable when it does. */
-    char esc_dir[EVIDENCE_DIR_MAX * 6 + 8];
-    json_escape(dir, esc_dir, sizeof esc_dir);
+    /* Echo the mount's leaf name, never the absolute path: the index is a
+     * client-facing document, and where the operator mounted the evidence tree
+     * is not the client's business. The leaf still answers "which mount is
+     * this?", which is all an operator needs to tell two deployments apart.
+     * Escaped because a directory name can legally hold a quote or backslash. */
+    char leaf[256];
+    size_t dl = strlen(dir);
+    while (dl > 1 && dir[dl - 1] == '/') dl--;
+    const char *base = dir;
+    for (size_t i = dl; i > 0; i--) {
+        if (dir[i - 1] == '/') { base = dir + i; break; }
+    }
+    snprintf(leaf, sizeof leaf, "%s", base);
+    char esc_dir[sizeof leaf * 6 + 8];
+    json_escape(leaf, esc_dir, sizeof esc_dir);
     DIR *d = opendir(dir);
     if (!d) {
         /* configured but the directory is absent: answer an empty index so a
@@ -491,7 +502,7 @@ static void handle_evidence_index(HttpResponse *response) {
         char body[EVIDENCE_INDEX_BUF];
         snprintf(body, sizeof body,
             "{\"schema\":\"lume-evidence-index/1\",\"configured\":true,"
-            "\"dir\":\"%s\",\"records\":[]}\n", esc_dir);
+            "\"dir_name\":\"%s\",\"truncated\":false,\"records\":[]}\n", esc_dir);
         evidence_set_json(response, 200, "OK", body);
         return;
     }
@@ -505,6 +516,19 @@ static void handle_evidence_index(HttpResponse *response) {
         if (strchr(de->d_name, '/') || strstr(de->d_name, "..")) continue;
         snprintf(names[count], sizeof names[count], "%s", de->d_name);
         count++;
+    }
+    /* A full table may mean "exactly 128" or "more than we collect". Say which:
+     * a silently short index reads as a complete audit trail, which is the one
+     * thing an audit endpoint must never do. */
+    int truncated = 0;
+    if (count == EVIDENCE_INDEX_MAX_RUNS) {
+        while ((de = readdir(d)) != NULL) {
+            size_t nl = strlen(de->d_name);
+            if (nl < 6 || strcmp(de->d_name + nl - 5, ".json") != 0) continue;
+            if (strchr(de->d_name, '/') || strstr(de->d_name, "..")) continue;
+            truncated = 1;
+            break;
+        }
     }
     closedir(d);
     /* Newest first: run_ids carry a run-YYYYMMDD-HHMMSS prefix, so name order
@@ -528,7 +552,8 @@ static void handle_evidence_index(HttpResponse *response) {
     size_t off = 0;
     int n = snprintf(buf + off, EVIDENCE_INDEX_BUF - off,
         "{\"schema\":\"lume-evidence-index/1\",\"configured\":true,"
-        "\"dir\":\"%s\",\"records\":[", esc_dir);
+        "\"dir_name\":\"%s\",\"truncated\":%s,\"records\":[",
+        esc_dir, truncated ? "true" : "false");
     if (n < 0 || (size_t)n >= EVIDENCE_INDEX_BUF - off) off = EVIDENCE_INDEX_BUF - 1;
     else off += (size_t)n;
     for (int i = 0; i < count && off + 4 < EVIDENCE_INDEX_BUF; i++) {

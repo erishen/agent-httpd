@@ -23,9 +23,13 @@ shipping a version nobody can look up.
   component (`[A-Za-z0-9._-]`, no `..`, no `/`) — an audit endpoint, not a file
   server, so there is no path traversal and no subdirectory recursion.
   Index entries advertise the `run_id` without the `.json` suffix, so an entry
-  pasted straight back into `GET /evidence/<run_id>` resolves; `dir` and the
-  names go through the JSON escaper, and an over-long path is refused instead
-  of silently truncated.
+  pasted straight back into `GET /evidence/<run_id>` resolves; the names go
+  through the JSON escaper, and an over-long path is refused instead of
+  silently truncated. The index echoes the mount's leaf name as `dir_name`
+  rather than the absolute path: the server's directory layout is not the
+  client's business, and the leaf is enough to tell two mounts apart. A listing
+  that hits the 128-record cap now says `"truncated":true` instead of looking
+  like a complete audit trail.
 
 ## [0.13.2] - 2026-12-18
 
