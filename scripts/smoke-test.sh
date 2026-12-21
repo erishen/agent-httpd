@@ -117,6 +117,12 @@ cat > "$EV_DIR/run-20000101-000000-test.json" <<'EOF'
   "output": {"exit": 0, "stdout_sha256": "3333cccccccccccccccccccccccccccccccccccccc"}
 }
 EOF
+# Two entries that carry the right name but are not records: a symlink pointing
+# outside the tree (a write-capable pipeline could plant it) and a directory
+# named like a record. Both used to be reachable over the endpoint - the link
+# served whatever it pointed at, the directory answered 200 with an empty body.
+ln -s /etc/passwd "$EV_DIR/run-evil-link.json"
+mkdir -p "$EV_DIR/run-dir-shape.json"
 export LUME_EVIDENCE_DIR="$EV_DIR"
 
 "$SERVER" -p "$PORT" -F "$FCGI_SOCK" $REACT_ARGS > "$LOG" 2>&1 &
@@ -159,7 +165,20 @@ check "evidence record has chain link" "1" "$(echo "$ev_rec" | grep -c '"chain"'
 check "evidence unknown record 404" "404" "$(status "$BASE/evidence/nope-123")"
 check "evidence POST 405" "405" "$(curl -s -X POST -o /dev/null -w '%{http_code}' "$BASE/evidence")"
 check "evidence HEAD 200" "200" "$(curl -s -I -o /dev/null -w '%{http_code}' "$BASE/evidence")"
+# A proxy cache in front of the server would serve yesterday's audit trail as
+# today's; both ops endpoints have to say no-store, and the success-shaped 200
+# body gives a cache no other reason to skip.
+check "evidence index is no-store" "1" \
+    "$(curl -s -D - -o /dev/null "$BASE/evidence" | grep -ci 'cache-control: no-store')"
+check "evidence record is no-store" "1" \
+    "$(curl -s -D - -o /dev/null "$BASE/evidence/run-20000101-000000-test" | grep -ci 'cache-control: no-store')"
+check "metrics is no-store" "1" \
+    "$(curl -s -D - -o /dev/null "$BASE/metrics" | grep -ci 'cache-control: no-store')"
 check "evidence traversal refused" "404" "$(curl -s --path-as-is -o /dev/null -w '%{http_code}' "$BASE/evidence/..%2f..%2fetc%2fpasswd")"
+check "evidence symlink record refused" "404" "$(status "$BASE/evidence/run-evil-link")"
+check "evidence directory-shaped record refused" "404" "$(status "$BASE/evidence/run-dir-shape")"
+check "evidence index hides non-regular entries" "0" \
+    "$(echo "$ev_index" | grep -E -c 'run-evil-link|run-dir-shape')"
 
 # /evidence with LUME_EVIDENCE_DIR unset: answers configured:false (the server
 # never hard-depends on a demo tree). A short-lived second instance keeps the

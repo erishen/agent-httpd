@@ -11,6 +11,8 @@
 #include <strings.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <sys/stat.h>
 
 #include "internal.h"
@@ -468,6 +470,11 @@ static void evidence_set_json(HttpResponse *response, int status,
     snprintf(response->status_text, sizeof response->status_text, "%s",
              status_text);
     strcpy(response->content_type, "application/json");
+    /* An audit trail is a snapshot, not a document: a shared cache in front of
+     * the server would happily serve yesterday's records as today's, and a
+     * 200 with a success-shaped body gives it no reason not to. */
+    snprintf(response->cache_control, sizeof response->cache_control,
+             "no-store");
     response->body = strdup(body);
     response->body_length = response->body ? (int)strlen(body) : 0;
 }
@@ -554,6 +561,7 @@ static void handle_evidence_index(HttpResponse *response) {
         esc_dir, truncated ? "true" : "false");
     if (n < 0 || (size_t)n >= EVIDENCE_INDEX_BUF - off) off = EVIDENCE_INDEX_BUF - 1;
     else off += (size_t)n;
+    int emitted = 0;
     for (int i = 0; i < count && off + 4 < EVIDENCE_INDEX_BUF; i++) {
         /* Advertise the id without the .json suffix: it is what
          * GET /evidence/<run_id> accepts, so a client can round-trip an index
@@ -570,16 +578,19 @@ static void handle_evidence_index(HttpResponse *response) {
         struct stat st;
         long mtime = 0;
         long size = 0;
+        /* Advertise only what GET can actually serve: lstat (never follow the
+         * link) and skip anything that is not a regular file, so the index and
+         * the record fetch agree on what counts as evidence. */
         snprintf(path, sizeof path, "%s/%s", dir, names[i]);
-        if (stat(path, &st) == 0) {
-            mtime = (long)st.st_mtime;
-            size = (long)st.st_size;
-        }
+        if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        mtime = (long)st.st_mtime;
+        size = (long)st.st_size;
         int w = snprintf(buf + off, EVIDENCE_INDEX_BUF - off,
             "%s{\"run_id\":\"%s\",\"mtime\":%ld,\"size\":%ld}",
-            i ? "," : "", esc, mtime, size);
+            emitted ? "," : "", esc, mtime, size);
         if (w < 0 || (size_t)w >= EVIDENCE_INDEX_BUF - off) break;
         off += (size_t)w;
+        emitted++;
     }
     if (off + 4 < EVIDENCE_INDEX_BUF) {
         off += (size_t)snprintf(buf + off, EVIDENCE_INDEX_BUF - off,
@@ -590,6 +601,8 @@ static void handle_evidence_index(HttpResponse *response) {
     response->status_code = 200;
     strcpy(response->status_text, "OK");
     strcpy(response->content_type, "application/json");
+    snprintf(response->cache_control, sizeof response->cache_control,
+             "no-store");
     response->body = buf;
     response->body_length = (int)off;
 }
@@ -625,39 +638,64 @@ static void handle_evidence_run(const char *run_id, HttpResponse *response) {
             "{\"schema\":\"lume-execution-evidence/1\",\"error\":\"path too long\"}\n");
         return;
     }
-    FILE *f = fopen(path, "rb");
-    if (!f) {
+    /* Open the record the same way the directory was promised to behave: a
+     * regular file inside LUME_EVIDENCE_DIR and nothing else. A bare fopen()
+     * follows symlinks, so a pipeline that can write the evidence tree could
+     * plant "<run_id>.json -> /etc/passwd" (or a secret the worker can read)
+     * and turn this audit endpoint into a file server; a directory named
+     * "<run_id>.json" sailed through as a 200 with an empty body. O_NOFOLLOW
+     * plus an fstat on the very descriptor the bytes come from closes both,
+     * and taking the size from that descriptor keeps stat/open from racing. */
+    int flags = O_RDONLY;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    int fd = open(path, flags);
+    if (fd < 0) {
         evidence_set_json(response, 404, "Not Found",
             "{\"schema\":\"lume-execution-evidence/1\",\"error\":\"no such record\"}\n");
         return;
     }
-    if (fseek(f, 0, SEEK_END) != 0 || (long)ftell(f) < 0) {
-        fclose(f);
-        evidence_set_json(response, 500, "Internal Server Error",
-            "{\"schema\":\"lume-execution-evidence/1\",\"error\":\"read failed\"}\n");
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        evidence_set_json(response, 404, "Not Found",
+            "{\"schema\":\"lume-execution-evidence/1\",\"error\":\"record is not a regular file\"}\n");
         return;
     }
-    long n = ftell(f);
-    rewind(f);
-    if ((size_t)n > EVIDENCE_RECORD_MAX || n == 0) {
-        fclose(f);
+    long n = (long)st.st_size;
+    if (n <= 0 || (size_t)n > EVIDENCE_RECORD_MAX) {
+        close(fd);
         evidence_set_json(response, 404, "Not Found",
             "{\"schema\":\"lume-execution-evidence/1\",\"error\":\"record missing or too large\"}\n");
         return;
     }
     char *body = malloc((size_t)n + 1);
     if (!body) {
-        fclose(f);
+        close(fd);
         evidence_set_json(response, 500, "Internal Server Error",
             "{\"schema\":\"lume-execution-evidence/1\",\"error\":\"out of memory\"}\n");
         return;
     }
-    size_t got = fread(body, 1, (size_t)n, f);
-    fclose(f);
+    size_t got = 0;
+    while (got < (size_t)n) {
+        ssize_t r = read(fd, body + got, (size_t)n - got);
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    close(fd);
+    if (got == 0) {
+        free(body);
+        evidence_set_json(response, 500, "Internal Server Error",
+            "{\"schema\":\"lume-execution-evidence/1\",\"error\":\"read failed\"}\n");
+        return;
+    }
     body[got] = '\0';
     response->status_code = 200;
     strcpy(response->status_text, "OK");
     strcpy(response->content_type, "application/json");
+    snprintf(response->cache_control, sizeof response->cache_control,
+             "no-store");
     response->body = body;
     response->body_length = (int)got;
 }
@@ -765,6 +803,8 @@ int process_request(HttpRequest *request, HttpResponse *response, int client_fd)
         strcpy(response->status_text, "OK");
         strcpy(response->content_type,
                 "text/plain; version=0.0.4; charset=utf-8");
+        snprintf(response->cache_control, sizeof response->cache_control,
+                 "no-store");
         if (buf) {
             response->body_length = metrics_render(buf, 8192);
             response->body = buf;
